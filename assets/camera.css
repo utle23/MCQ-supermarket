@@ -1,0 +1,29 @@
+/* In-app camera (Android) — full screen, thumb-reachable controls, works in both themes */
+body.mcqcam-open{overflow:hidden}
+.mcqcam{position:fixed;inset:0;z-index:100000;background:#000;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;color:#fff;font-family:'Plus Jakarta Sans',Inter,system-ui,sans-serif;
+  -webkit-user-select:none;user-select:none;touch-action:manipulation}
+.mcqcam-video,.mcqcam-shot{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
+.mcqcam-video[hidden],.mcqcam-shot[hidden],.mcqcam-bar[hidden],.mcqcam-msg[hidden],.mcqcam-flip[hidden]{display:none!important}
+.mcqcam-top{position:absolute;top:0;left:0;right:0;display:flex;align-items:center;gap:12px;
+  padding:calc(env(safe-area-inset-top,0px) + 12px) 14px 26px;background:linear-gradient(rgba(0,0,0,.6),transparent)}
+.mcqcam-hint{flex:1;text-align:center;font-size:14px;font-weight:600;opacity:.9}
+.mcqcam-x,.mcqcam-flip{width:44px;height:44px;border-radius:50%;border:0;background:rgba(255,255,255,.18);color:#fff;
+  font-size:20px;cursor:pointer}
+.mcqcam-bar{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;justify-content:space-around;gap:10px;
+  padding:26px 14px calc(env(safe-area-inset-bottom,0px) + 40px);background:linear-gradient(transparent,rgba(0,0,0,.7))}
+.mcqcam-shutter{width:78px;height:78px;border-radius:50%;border:4px solid #fff;background:transparent;padding:5px;cursor:pointer}
+.mcqcam-shutter i{display:block;width:100%;height:100%;border-radius:50%;background:#fff;transition:transform .12s}
+.mcqcam-shutter:active i{transform:scale(.86)}
+.mcqcam-shutter:disabled{opacity:.35}
+.mcqcam-side{display:flex;flex-direction:column;align-items:center;gap:4px;min-width:84px;border:0;background:transparent;
+  color:#fff;font:inherit;font-size:12.5px;font-weight:700;cursor:pointer}
+.mcqcam-side span{font-size:24px;line-height:1}
+.mcqcam-btn{flex:1;max-width:220px;padding:15px 12px;border-radius:14px;border:0;font:inherit;font-size:16px;font-weight:800;
+  background:rgba(255,255,255,.18);color:#fff;cursor:pointer}
+.mcqcam-use{background:#c6f24e;color:#1a2405}
+.mcqcam-msg{position:relative;z-index:1;max-width:340px;margin:0 20px;padding:16px 18px;border-radius:14px;
+  background:rgba(255,255,255,.12);font-size:15px;line-height:1.45;text-align:center}
+.mcqcam-optout{position:absolute;bottom:calc(env(safe-area-inset-bottom,0px) + 10px);left:50%;transform:translateX(-50%);
+  border:0;background:transparent;color:rgba(255,255,255,.6);font:inherit;font-size:11.5px;text-decoration:underline;cursor:pointer;white-space:nowrap}
+.mcqcam-optout[hidden]{display:none}

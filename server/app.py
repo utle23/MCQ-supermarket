@@ -1710,6 +1710,20 @@ def _apply_temp_op(doc, op):
     return False, 'unknown operation'
 
 
+@api.route('/api/bin-config/<store_id>', methods=['POST'])
+def bin_config_save(store_id):
+    """A store's bin collection days and bin task list (Bin Checklist -> Edit). The only
+    way these change: an autosave from another device can no longer roll them back."""
+    au = require_auth()
+    require_store(au, store_id)
+    require_write(au)
+    if au.get('role') not in ('admin', 'super'): abort(403)   # same people who see Edit
+    d = request.get_json(force=True, silent=True) or {}
+    res = db.save_bin_config(store_id, d.get('activeDays'), d.get('checklist'), who(au))
+    if res.get('error'): return jsonify(ok=False, error=res['error']), 400
+    return jsonify(ok=True, **res)
+
+
 @api.route('/api/temp-check', methods=['GET'])
 def get_temp_check():
     require_auth()

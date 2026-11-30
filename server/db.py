@@ -1443,6 +1443,14 @@ def update_account(aid, patch):
                 conn.execute('UPDATE accounts SET staff_id=NULL WHERE id=?', (nd['id'],))
                 nd['staff_id'] = None
             _ensure_staff_for_account(conn, nd)
+            # A session carries the store and role it was signed in with. After a move or a
+            # change of access, end the old sessions so the person signs in again on the new
+            # store / role — otherwise an open device keeps the old store's access (sessions
+            # renew themselves while in use, so it would never run out on its own).
+            if old and ((old['store_id'] or '') != (nd.get('store_id') or '')
+                        or (old['role'] or '') != (nd.get('role') or '')):
+                try: conn.execute('DELETE FROM tokens WHERE account_id=?', (nd['id'],))
+                except Exception: pass
         conn.commit()
         return True
     finally:
@@ -2534,10 +2542,20 @@ def save_state(store_id, state, user, client=None):
                 prev_ba = _parse(pj.get('binAdmin'))
             except Exception:
                 prev_ba = None
+            # And a client that DOES send them may be a stale device (an iPad left open since
+            # before the manager's change) — its cached days used to overwrite the new ones
+            # on its next autosave. So once the store has them, the days and the task list
+            # are SINGLE-WRITER: only save_bin_config (the Edit panel) changes them; a blob
+            # save always carries the stored copy forward. A saver that sent something else
+            # is told to re-sync so its screen shows the real days.
             if isinstance(prev_ba, dict):
                 for _k in ('activeDays', 'checklist'):
-                    if not isinstance(ba2.get(_k), list) and isinstance(prev_ba.get(_k), list):
+                    if isinstance(prev_ba.get(_k), list):
+                        if isinstance(ba2.get(_k), list) and json.dumps(ba2[_k]) != json.dumps(prev_ba[_k]):
+                            superseded = True
                         ba2[_k] = prev_ba[_k]
+                for _k in ('cfgAt', 'cfgBy'):
+                    if _k in prev_ba: ba2[_k] = prev_ba[_k]
             lean['binAdmin'] = json.dumps(ba2)
         blob = json.dumps(lean)
         conn.execute("""INSERT INTO store_state(store_id,state_json,updated_at,updated_by) VALUES(?,?,?,?)
@@ -2625,6 +2643,52 @@ def load_state(store_id, subs_recent_days=None):
         return state
     finally:
         conn.close()
+
+# ---------- bin checklist settings: the ONE writer of a store's bin days + task list ----------
+BIN_DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+
+
+def save_bin_config(store_id, active_days, checklist, user):
+    """Write a store's bin collection days and bin task list. Blob saves carry these
+    forward untouched (see save_state), so a device that loaded the old days cannot put
+    them back. Returns the stored config, or {'error': ...}."""
+    if not isinstance(active_days, list) or not isinstance(checklist, list):
+        return {'error': 'bad config'}
+    days = [d for d in BIN_DAYS if d in {str(x) for x in active_days}]
+    tasks, seen = [], set()
+    for t in checklist[:60]:
+        if not isinstance(t, dict): continue
+        tid = str(t.get('id') or '').strip()[:60]
+        task = str(t.get('task') or '').strip()[:200]
+        if not tid or tid in seen or not task: continue
+        seen.add(tid); tasks.append({'id': tid, 'task': task})
+    conn = connect()
+    try:
+        row = conn.execute('SELECT state_json FROM store_state WHERE store_id=?', (store_id,)).fetchone()
+        state = {}
+        if row and row['state_json']:
+            try: state = json.loads(row['state_json'])
+            except Exception: state = {}
+        ba = _parse(state.get('binAdmin'))
+        ba = dict(ba) if isinstance(ba, dict) else {}
+        before = {'activeDays': ba.get('activeDays'), 'checklist': ba.get('checklist')}
+        ba.update({'activeDays': days, 'checklist': tasks, 'records': [],
+                   'cfgAt': int(time.time() * 1000), 'cfgBy': user})
+        state['binAdmin'] = json.dumps(ba)
+        if not state.get('store'): state['store'] = store_id
+        conn.execute("""INSERT INTO store_state(store_id,state_json,updated_at,updated_by) VALUES(?,?,?,?)
+                        ON CONFLICT (store_id) DO UPDATE SET state_json=excluded.state_json,
+                        updated_at=excluded.updated_at, updated_by=excluded.updated_by""",
+                     (store_id, json.dumps(state), now(), user))
+        conn.commit()
+    finally:
+        conn.close()
+    try: write_audit(user, store_id, 'update', 'bin-config', store_id, before, {'activeDays': days, 'checklist': tasks})
+    except Exception: pass
+    try: emit_event('state', store_id)        # every device at the store picks the new days up
+    except Exception: pass
+    return {'activeDays': days, 'checklist': tasks}
+
 
 # ---------- temperature check: per-store, per-day readings ----------
 def temp_log_get(store_id, day):

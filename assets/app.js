@@ -510,9 +510,48 @@ function mcqSessionExpired(){
   dataSyncRun++; State.account=null;
   try{ history.replaceState(null,'','#/apps'); }catch(e){}   // same reason as in logout()
   try{ sessionStorage.removeItem('mcq_acct'); }catch(e){}
+  mcqForgetAccount();
   showLogin('Your session has expired — please sign in again.');
 }
 window.mcqSessionExpired=mcqSessionExpired;
+/* Android closes a backgrounded page when it runs short of memory (the camera app is the
+   usual cause) and sessionStorage goes with it, so the page used to come back to a
+   "Restoring your session" screen for a few seconds while it asked the server who was
+   signed in — it looked like being signed out. A copy of the signed-in account is kept
+   next to the token, tied to THAT token, so the page comes straight back; the server is
+   still asked, in the background, and a session it no longer accepts signs out as usual. */
+const MCQ_SNAP_KEY='mcq_acct_snap';
+function mcqRememberAccount(){
+  try{ const tok=localStorage.getItem('mcq_token')||'';
+    if(tok && State.account) localStorage.setItem(MCQ_SNAP_KEY, JSON.stringify({t:tok.slice(-16), a:State.account, at:Date.now()}));
+  }catch(e){}
+}
+function mcqForgetAccount(){ try{ localStorage.removeItem(MCQ_SNAP_KEY); }catch(e){} }
+function mcqRememberedAccount(tok){
+  try{
+    const j=JSON.parse(localStorage.getItem(MCQ_SNAP_KEY)||'null');
+    if(!j || !j.a || !tok || j.t!==tok.slice(-16)) return null;              // a different session's copy
+    if(!(Date.now()-(+j.at||0) < 30*86400000)) return null;                 // stale beyond any session
+    return (j.a.role && j.a.branch) ? j.a : null;
+  }catch(e){ return null; }
+}
+function mcqAccountRole(a){ return (a.role==='staff'||a.role==='employee')?'store':'ho'; }
+/* the background check after a fast restore: a session the server no longer accepts (expired,
+   signed out elsewhere, moved store) ends; a changed store or access is picked up */
+async function mcqVerifyRestored(tok){
+  try{
+    const r=await fetch('/api/me',{headers:{Authorization:'Bearer '+tok}});
+    if(r.status===401||r.status===403){ mcqSessionExpired(); return; }
+    if(!r.ok) return;                                   // server busy / offline: keep working, as before
+    const res=await r.json(); const a=State.account;
+    if(!res||!res.ok||!a) return;
+    const store=(res.role==='super'||res.role==='ba')?'All stores':res.store;
+    if(res.role!==a.role || store!==a.branch){
+      loginAs(res.role, store, {staffId:res.staff_id, name:res.staff_name, accountId:res.account_id,
+        needsProfile:res.needs_profile, acctAdmin:res.acct_admin, homeStore:res.home_store});
+    }
+  }catch(e){}
+}
 async function loginAs(role, branch, meta){
   meta=meta||{}; _sessionExpiredShown=false;   // fresh session → re-arm the guard
 
@@ -523,6 +562,7 @@ async function loginAs(role, branch, meta){
     homeStore:(role==='super'&&meta.homeStore)?meta.homeStore:null };   // Super with a HOME STORE: checklist works as that store's
   State.branch=branch; State.role=(role==='staff'||role==='employee')?'store':'ho';
   try{ sessionStorage.setItem('mcq_acct', JSON.stringify(State.account)); }catch(e){}
+  mcqRememberAccount();
   const btn=$('.login-btn'); if(btn){ btn.disabled=true; btn.textContent='Opening workspace...'; }
   hydrateAccountData();
   enterApp();
@@ -653,6 +693,7 @@ async function logout(reason){
   State.superFullSyncFailedAt=0;
   State.superRouteSyncMark=0;
   State.account=null; try{ sessionStorage.removeItem('mcq_acct'); }catch(e){}
+  mcqForgetAccount();
   stopIdleWatch();
   // Drop whatever page they were on. Otherwise that hash is still in the address bar
   // when they sign back in, and enterApp() renders it instead of the launcher — which
@@ -1472,12 +1513,20 @@ function closeLightbox(){ const ov=document.getElementById('mcq-lightbox'); if(o
 document.addEventListener('keydown',e=>{ if(e.key==='Escape') closeLightbox(); });
 Object.assign(window,{go,openDetail,closeDrawer,submitForm,reviewSave,recSaveAll,recDelete,logout,doLogin,togglePw,updateLoginHint,faceIdLogin,closeFid,fidPick,fidRetry,fidCheckId,initFaceBtn,maybeFaceNudge,toggleGroup,toggleSidebar,closeSidebarM,openLightbox,closeLightbox});
 async function boot(){
-  try{ const saved=sessionStorage.getItem('mcq_acct'); if(saved){ State.account=JSON.parse(saved); State.branch=State.account.branch; State.role=State.account.role==='staff'?'store':'ho'; } }catch(e){}
+  try{ const saved=sessionStorage.getItem('mcq_acct'); if(saved){ State.account=JSON.parse(saved); State.branch=State.account.branch; State.role=mcqAccountRole(State.account); } }catch(e){}
+  let fromCopy=false;
+  const tok0=(window.localStorage&&localStorage.getItem('mcq_token'))||'';
+  if(!State.account && tok0){
+    const a=mcqRememberedAccount(tok0);
+    if(a){ State.account=a; State.branch=a.branch; State.role=mcqAccountRole(a); fromCopy=true;
+      try{ sessionStorage.setItem('mcq_acct', JSON.stringify(a)); }catch(e){} }
+  }
   if(State.account){
     setBootMessage(`Opening ${syncScopeLabel(State.account)} workspace...`,'Using cached data while cloud sync starts');
     hydrateAccountData();
     enterApp();
     startAccountSync();
+    if(fromCopy) mcqVerifyRestored(tok0);
     return;
   }
   // Android kills the browser tab while the CAMERA app is open (low memory), wiping
@@ -1490,7 +1539,7 @@ async function boot(){
     for(let attempt=0;attempt<2;attempt++){
       try{
         const r=await fetch('/api/me',{headers:{Authorization:'Bearer '+tok}});
-        if(r.status===401||r.status===403){ try{ localStorage.removeItem('mcq_token'); }catch(e){} break; }
+        if(r.status===401||r.status===403){ try{ localStorage.removeItem('mcq_token'); }catch(e){} mcqForgetAccount(); break; }
         if(!r.ok) throw new Error('http '+r.status);
         const res=await r.json();
         if(res&&res.ok){

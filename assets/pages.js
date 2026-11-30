@@ -977,6 +977,7 @@ async function empProfileSave(){
     if(patch.store && patch.store!==State.branch){
       State.branch=patch.store; State.account.branch=patch.store;
       try{ sessionStorage.setItem('mcq_acct', JSON.stringify(State.account)); }catch(e){}
+      try{ if(window.mcqRememberAccount) mcqRememberAccount(); }catch(e){}
       toast('✓ Store updated — reloading your workspace…');
       setTimeout(()=>location.reload(),900); return;
     }
@@ -1705,7 +1706,7 @@ function ckDraw(){
             const need=(r.meta.temp||!r.photo.req)?0:r.photo.min, have=(st.photos||[]).length;
             const cap=r.meta.temp?(r.photo.max||1):Math.max(r.photo.max||5,5);   // allow up to 5 photos for normal tasks
             let slots=(st.photos||[]).map(u=>`<span class="ck-slot filled"><img class="ck-slot-img" src="${imgSrc(u)}"><span class="ck-rm" onclick="ckRmPhoto(event,${r.i},'${u}')">✕</span></span>`).join('');
-            if(have<cap) slots+=`<label class="ck-slot"><input type="file" accept="image/*" onchange="ckPhoto(this,${r.i})"><span class="ck-slot-empty">📷<small>${r.meta.temp?'Temp':'Photo'}</small></span></label>`;
+            if(have<cap) slots+=`<label class="ck-slot"><input type="file" accept="image/*" data-cam onchange="ckPhoto(this,${r.i})"><span class="ck-slot-empty">📷<small>${r.meta.temp?'Temp':'Photo'}</small></span></label>`;
             const counter=need>0?`<span class="ck-pc ${have>=need?'ok':''}">${have}/${need}</span>`:(have?`<span class="ck-pc ok">${have} 📷</span>`:'');
             photoHtml=`<div class="ck-photos" id="ck-photo-${r.i}"><div class="ck-photos-h">${photoChip(r.photo, r.meta.temp)} ${counter}</div><div class="ck-slots">${slots}</div></div>`;
           }
@@ -3794,10 +3795,25 @@ function binExport(fmt){
 }
 window.binExport=binExport;
 function binEditToggle(){ const s=binState(); s.edit=!s.edit; renderBinAdmin(); }
-function binSetActive(day,on){ const cfg=binCfg(); cfg.activeDays=cfg.activeDays||[]; const i=cfg.activeDays.indexOf(day); if(on&&i<0) cfg.activeDays.push(day); if(!on&&i>=0) cfg.activeDays.splice(i,1); cfg.activeDays.sort((a,b)=>SCHED_DAYS.indexOf(a)-SCHED_DAYS.indexOf(b)); if(window.persist) window.persist(); renderBinAdmin(); }
-function binTaskSet(id,value){ const t=(binCfg().checklist||[]).find(x=>x.id===id); if(!t) return; t.task=String(value||'').trim(); if(window.persist) window.persist(); }
-function binTaskAdd(){ const cfg=binCfg(); cfg.checklist=cfg.checklist||[]; cfg.checklist.push({id:'bin-'+Date.now(),task:'NEW BIN CHECKLIST ITEM'}); if(window.persist) window.persist(); renderBinAdmin(); }
-function binTaskDel(id){ const cfg=binCfg(); if(!confirm('Delete this bin checklist item?')) return; cfg.checklist=(cfg.checklist||[]).filter(t=>t.id!==id); if(window.persist) window.persist(); renderBinAdmin(); }
+/* Bin days + bin tasks are saved through their OWN call, never with the store autosave:
+   an iPad left open since before a change used to put the old days back on its next
+   autosave (Morley set "every day" and kept finding Tue/Thu/Fri again). Saves are queued
+   so quick ticks land in order, and each sends the whole current config. */
+let _binCfgQ=Promise.resolve();
+function binSaveCfg(){
+  const store=binActiveStore(); if(!store || typeof mcqBinConfigSave!=='function') return;
+  _binCfgQ=_binCfgQ.then(()=>{
+    const c=binCfg();
+    return mcqBinConfigSave(store,{activeDays:(c.activeDays||[]).slice(), checklist:JSON.parse(JSON.stringify(c.checklist||[]))})
+      .then(r=>{ if(!r||r.ok===false) toast('\u26a0\ufe0f Bin settings not saved \u2014 check the connection and try again');
+                 else if(Array.isArray(r.activeDays)){ const cur=binCfg(); cur.activeDays=r.activeDays.slice(); } });
+  }).catch(()=>{});
+}
+window.binSaveCfg=binSaveCfg;
+function binSetActive(day,on){ const cfg=binCfg(); cfg.activeDays=cfg.activeDays||[]; const i=cfg.activeDays.indexOf(day); if(on&&i<0) cfg.activeDays.push(day); if(!on&&i>=0) cfg.activeDays.splice(i,1); cfg.activeDays.sort((a,b)=>SCHED_DAYS.indexOf(a)-SCHED_DAYS.indexOf(b)); binSaveCfg(); renderBinAdmin(); }
+function binTaskSet(id,value){ const t=(binCfg().checklist||[]).find(x=>x.id===id); if(!t) return; t.task=String(value||'').trim(); binSaveCfg(); }
+function binTaskAdd(){ const cfg=binCfg(); cfg.checklist=cfg.checklist||[]; cfg.checklist.push({id:'bin-'+Date.now(),task:'NEW BIN CHECKLIST ITEM'}); binSaveCfg(); renderBinAdmin(); }
+function binTaskDel(id){ const cfg=binCfg(); if(!confirm('Delete this bin checklist item?')) return; cfg.checklist=(cfg.checklist||[]).filter(t=>t.id!==id); binSaveCfg(); renderBinAdmin(); }
 function binDeleteRecord(id){ const cfg=binCfg(); const rec=(cfg.records||[]).find(r=>r.id===id); if(!rec||!confirm('Delete this bin record?')) return; auditLog('delete','binAdmin',id,rec.store,rec,null); cfg.records=(cfg.records||[]).filter(r=>r.id!==id); if(window.mcqDeleteRecords) mcqDeleteRecords('bin_records',[id],{store:rec.store}); if(window.persist) window.persist(); renderBinAdmin(); }
 function renderBinAdmin(){
   const cfg=binCfg(), s=binState(), store=binStore(), active=cfg.activeDays||[], tasks=cfg.checklist||[], edit=isAdmin()&&s.edit;
@@ -4576,7 +4592,7 @@ function mgrReview(id){
     // note + 📷 side by side — the photo button opens the device's native Camera/Gallery chooser
     const noteRow=verified
       ? ((mnote?`<div class="mr-mnote-ro">🗒️ ${esc(mnote)}</div>`:'')+tpThumbs)
-      : `<div class="mv-noterow"><input class="mr-tnote" value="${esc(mnote)}" placeholder="🗒️ Add your note for this task…" oninput="mgrTaskNote(${idx},this.value)"><label class="mv-addph" title="Add photo — camera or gallery"><input type="file" accept="image/*" multiple onchange="mgrTaskPhoto(event,${idx})">📷</label></div>${tpThumbs}`;
+      : `<div class="mv-noterow"><input class="mr-tnote" value="${esc(mnote)}" placeholder="🗒️ Add your note for this task…" oninput="mgrTaskNote(${idx},this.value)"><label class="mv-addph" title="Add photo — camera or gallery"><input type="file" accept="image/*" data-cam multiple onchange="mgrTaskPhoto(event,${idx})">📷</label></div>${tpThumbs}`;
     return `<div class="mv-t ${t.done?'done':'todo'}${mnote?' has-mnote':''}">
       <div class="mv-tk"><span class="mv-check">${t.done?'✓':'✕'}</span><div class="mv-name">${esc(t.task)}<small>${esc(t.area)}</small></div>${t.temp?`<span class="badge ${t.temp.ok?'ok':'warn'}">${esc(t.temp.label)}</span>`:''}${t.done?'':'<span class="mv-tag">NOT DONE</span>'}</div>
       ${evidence}
@@ -4622,7 +4638,7 @@ function mgrReview(id){
           <div class="field"><label>Manager note</label>
             <textarea id="mgr-note" ${disabled} oninput="mgrSaveVerifyDraft('${s.id}')" placeholder="Additional note for the store manager / department lead">${esc(existingNote)}</textarea></div>
           <div class="field"><label>Attach photos (annotate problem areas)</label>
-            ${verified?'':'<input type="file" id="mgr-photo-in" accept="image/*" multiple onchange="mgrAddVerifyPhotos(event)">'}
+            ${verified?'':'<input type="file" id="mgr-photo-in" accept="image/*" data-cam multiple onchange="mgrAddVerifyPhotos(event)">'}
             <div id="mgr-vphotos" class="mr-photos" style="margin-top:8px">${(State.mgrV.photos||[]).map(p=>`<span style="position:relative;display:inline-block"><img src="${imgSrc(p)}" data-pref="${esc(p)}" onclick="openLightbox(this.src)" style="cursor:zoom-in">${verified?'':`<span class="ck-rm" onclick="mgrRmVerifyPhoto('${ckJS(p)}')">✕</span>`}</span>`).join('')}</div>
           </div>
         </div>
@@ -5667,7 +5683,8 @@ function accLoad(q){
 }
 function accSet(id,field,val){
   mcqAccountUpdate(id,{[field]:val}).then(r=>{
-    if(r&&r.ok){ toast(['store_id','role','department','name'].includes(field)?'✓ Saved — staff profile synced':'✓ Saved'); if(field==='role'||field==='store_id') accLoad(); }
+    if(r&&r.ok){ toast((field==='store_id'||field==='role')?'✓ Saved — they are signed out and sign in again to use the new '+(field==='store_id'?'store':'access')
+        :(['department','name'].includes(field)?'✓ Saved — staff profile synced':'✓ Saved')); if(field==='role'||field==='store_id') accLoad(); }
     else toast('Could not save');
   });
 }
