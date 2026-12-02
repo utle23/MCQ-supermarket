@@ -304,6 +304,19 @@ def init_db():
         try: conn.execute('UPDATE users SET password_hash=? WHERE store_id=?', ('retired-'+secrets.token_hex(8), rs))
         except Exception: pass
     conn.commit(); conn.close()
+    _run_once_purges()
+
+
+def _run_once_purges():
+    """Data removals asked for once. The claim (a settings row) lets exactly one worker run
+    each, once ever; what was removed is recorded under the same key."""
+    # 2026-12-02 Khoi: delete his own violation records (Le Tan Khoi Nguyen) for good.
+    try:
+        if try_claim_poll_slot('once:vio_purge_khoi', 10 ** 10):
+            n = purge_violations_for('Le Tan Khoi Nguyen', 'system (requested by Khoi, account 7003)')
+            set_setting('once:vio_purge_khoi:result', {'removed': n, 'at': now()})
+    except Exception:
+        pass
 
 # ---- auth ----
 ## ---------- login brute-force throttle ----------
@@ -1902,6 +1915,39 @@ def set_vio_hidden(names):
             seen.add(k); out.append(n)
     set_setting('vio_hidden', out)
     return out
+
+
+def purge_violations_for(name, user):
+    """Permanently delete every Violation-module row for one person, in every store.
+    Each id is tombstoned so a device that still holds an old copy cannot upload it back,
+    and a full copy of what was removed goes into the audit log (one entry per store), so
+    it can be restored by hand if ever needed. Returns how many rows were removed."""
+    key = _name_key(name)
+    if not key: return 0
+    conn = connect()
+    try:
+        hit = []
+        for r in conn.execute("SELECT store_id,id,data_json FROM records WHERE module='violation'").fetchall():
+            try: rec = json.loads(r['data_json'] or '{}')
+            except Exception: continue
+            if isinstance(rec, dict) and _name_key(rec.get('staffName')) == key:
+                hit.append((r['store_id'], r['id'], rec))
+        for st, rid, _ in hit:
+            conn.execute("DELETE FROM records WHERE store_id=? AND module='violation' AND id=?", (st, rid))
+        conn.commit()
+    finally:
+        conn.close()
+    if not hit: return 0
+    tombstone_records([(st, rid) for st, rid, _ in hit])
+    by_store = {}
+    for st, rid, rec in hit: by_store.setdefault(st, []).append(rec)
+    for st, recs in by_store.items():
+        try: write_audit(user, st, 'delete', 'violation', 'purge:' + key, {'records': recs}, None)
+        except Exception: pass
+    for st in by_store:
+        try: emit_event('state', st)
+        except Exception: pass
+    return len(hit)
 
 
 def add_violation_record(store, rec):

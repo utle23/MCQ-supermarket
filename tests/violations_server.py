@@ -83,6 +83,35 @@ try:
           names_loaded() == ['Khoi Nguyen', 'Lê Tấn Khôi Nguyễn', 'TAN KHOI NGUYEN LE', 'Test Person One', 'Test Person Two'], names_loaded())
     check('bad input refused', cl.post('/api/violations/hidden', headers=H(sup), json={'names': 'x'}).status_code == 400)
 
+    print('\n3b. deleted for good, as asked')
+    vio('VIO-T5', 'Le Tan Khoi Nguyen', store='Morley')
+    c = db.connect()
+    mine = lambda: [r['id'] for r in c.execute("SELECT id,data_json FROM records WHERE module='violation'").fetchall()
+                    if db._name_key(json.loads(r['data_json']).get('staffName')) == db._name_key('Le Tan Khoi Nguyen')]
+    others_before = c.execute("SELECT COUNT(*) AS n FROM records WHERE module='violation'").fetchone()['n'] - len(mine())
+    n = db.purge_violations_for('Le Tan Khoi Nguyen', 'test')
+    check('his rows removed in every store (3)', n == 3 and mine() == [], (n, mine()))
+    others_after = c.execute("SELECT COUNT(*) AS n FROM records WHERE module='violation'").fetchone()['n']
+    check('nobody else touched', others_after == others_before, (others_before, others_after))
+    tomb = {(r['store_id'], r['id']) for r in c.execute('SELECT store_id,id FROM deleted_records').fetchall()}
+    check('each one tombstoned', {('Mirrabooka', 'VIO-T1'), ('Mirrabooka', 'VIO-T2'), ('Morley', 'VIO-T5')} <= tomb, tomb)
+    audit = [r for r in c.execute("SELECT * FROM audit_logs WHERE entity_type='violation' AND entity_id LIKE 'purge:%'").fetchall()]
+    kept = sum(len(json.loads(a['before_json'] if 'before_json' in a.keys() else a['before'])['records']) for a in audit) if audit else 0
+    check('a full copy kept in the audit log', kept == 3, kept)
+    c.close()
+    db.save_state('Mirrabooka', {'schemaVersion': 2, 'store': 'Mirrabooka', 'modules': {'violation': [
+        {'id': 'VIO-T1', 'staffName': 'TAN KHOI NGUYEN LE', 'store': 'Mirrabooka', 'category': 'Late clock-in'}]}}, 'stale iPad')
+    c = db.connect(); check('a stale device cannot put one back', mine() == [], mine()); c.close()
+    c = db.connect(); c.execute("DELETE FROM settings WHERE key LIKE 'once:vio_purge_khoi%'"); c.commit(); c.close()
+    vio('VIO-T6', 'TAN KHOI NGUYEN LE')
+    db._run_once_purges()
+    vio('VIO-T7', 'TAN KHOI NGUYEN LE')
+    db._run_once_purges(); db.init_db()          # later boots, more workers
+    c = db.connect()
+    check('on deploy it runs once: T6 gone, T7 (after) untouched', mine() == ['VIO-T7'], mine())
+    c.close()
+    check('the result is recorded', (db.get_setting('once:vio_purge_khoi:result') or {}).get('removed') == 1)
+
     print('\n4. CC on the violation email')
     import urllib.request
     captured = []
