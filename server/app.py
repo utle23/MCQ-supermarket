@@ -9,7 +9,7 @@ Run standalone (local API only):
   cd server && python3 -m pip install -r requirements.txt
   python3 app.py            # http://localhost:8001
 """
-import os, io, sys, json, time, secrets, base64, re, hmac, hashlib, urllib.request, urllib.error, unicodedata
+import os, io, sys, json, time, secrets, base64, re, hmac, hashlib, urllib.request, urllib.error
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # so `import db` works when imported as server.app too
 import db
 import cloudstore
@@ -2062,139 +2062,6 @@ def send_email():
                              from_email=d.get('fromEmail'), from_name=d.get('fromName'), cc=cc)
     if ok: return jsonify(ok=True, sent=len(to), cc=len(cc))
     return jsonify(ok=False, error=detail), 200
-
-
-# ---------- text messages (Brevo transactional SMS) — same BREVO_API_KEY as the email ----------
-# Each text costs Brevo SMS credit, so: only people who record violations may send, a text is
-# at most 3 parts, and there is a daily cap per account and for the whole company.
-SMS_MAX_CHARS = 459            # 3 SMS parts of 153 characters
-SMS_DAILY_PER_ACCOUNT = 40
-SMS_DAILY_TOTAL = 400
-_SMS_SUBS = {'‘': "'", '’': "'", '“': '"', '”': '"', '–': '-', '—': '-',
-             '•': '-', '·': '-', '…': '...', 'đ': 'd', 'Đ': 'D', ' ': ' '}
-
-
-def sms_number(raw):
-    """A phone number as Brevo wants it: digits with the country code, no '+'.
-    Australian numbers written the local way (0412 345 678, 412 345 678) get 61 in front;
-    '+61 (0)4..' loses the extra 0. None when it is not a phone number."""
-    s = str(raw or '').strip()
-    if not s or not re.fullmatch(r'[+\d\s().-]+', s): return None
-    intl = s.startswith('+') or s.startswith('00')
-    d = re.sub(r'\D', '', s)
-    if s.startswith('00'): d = d[2:]
-    if not intl:
-        if len(d) == 10 and d.startswith('0'): d = '61' + d[1:]
-        elif len(d) == 9 and d[0] in '23478': d = '61' + d
-    if d.startswith('610'): d = '61' + d[3:]
-    return d if 8 <= len(d) <= 15 else None
-
-
-def sms_is_mobile(num):
-    """Australian numbers must be mobiles (61 4..) to receive a text; other countries pass."""
-    return bool(num) and (not num.startswith('61') or (len(num) == 11 and num[2] in '45'))
-
-
-def sms_sender(raw):
-    """What the staff member sees as the sender: a phone number (replies go to that phone),
-    or a name of up to 11 letters/digits. None when neither."""
-    s = str(raw or '').strip()
-    if not s: return None
-    if re.fullmatch(r'[+\d\s().-]+', s): return sms_number(s)
-    s = re.sub(r'\s+', '', s)
-    return s if re.fullmatch(r'[A-Za-z0-9]{1,11}', s) and re.search(r'[A-Za-z]', s) else None
-
-
-def sms_text(t):
-    """Plain GSM text: accents, smart quotes and emoji would switch the whole text to unicode
-    (70 characters a part instead of 160), which costs two to three times as much."""
-    s = ''.join(_SMS_SUBS.get(ch, ch) for ch in str(t or ''))
-    s = ''.join(ch for ch in unicodedata.normalize('NFKD', s) if not unicodedata.combining(ch))
-    s = s.encode('ascii', 'ignore').decode('ascii')
-    s = re.sub(r'[ \t]+', ' ', s)
-    s = re.sub(r'\n{3,}', '\n\n', s).strip()
-    return s[:SMS_MAX_CHARS]
-
-
-def _sms_quota(acct, take=False):
-    """Texts sent today (Perth): (this account, everyone). take=True counts one more."""
-    day = db.today_str()
-    q = db.get_setting('sms:count') or {}
-    if q.get('day') != day: q = {'day': day, 'n': {}}
-    n = q.setdefault('n', {})
-    if take:
-        n[acct] = int(n.get(acct, 0)) + 1
-        n['_total'] = int(n.get('_total', 0)) + 1
-        db.set_setting('sms:count', q)
-    return int(n.get(acct, 0)), int(n.get('_total', 0))
-
-
-def _brevo_sms(sender, recipient, content, tag='mcq'):
-    """Send one text via Brevo. Returns (ok, info): Brevo's answer, or {'error': plain words}."""
-    key = os.environ.get('BREVO_API_KEY', '')
-    if not key: return False, {'error': 'BREVO_API_KEY not set on the server'}
-    payload = {'sender': sender, 'recipient': recipient, 'content': content, 'type': 'transactional', 'tag': tag}
-    req = urllib.request.Request('https://api.brevo.com/v3/transactionalSMS/sms',
-        data=json.dumps(payload).encode('utf-8'),
-        headers={'api-key': key, 'content-type': 'application/json', 'accept': 'application/json'}, method='POST')
-    try:
-        with urllib.request.urlopen(req, timeout=15, context=_TLS) as resp:
-            try: body = json.loads(resp.read().decode('utf-8', 'ignore') or '{}')
-            except Exception: body = {}
-            return (200 <= resp.status < 300), (body if isinstance(body, dict) else {})
-    except urllib.error.HTTPError as e:
-        raw = ''
-        try: raw = e.read().decode('utf-8', 'ignore')[:400]
-        except Exception: pass
-        try: j = json.loads(raw) if raw else {}
-        except Exception: j = {}
-        code = str(j.get('code') or ''); msg = str(j.get('message') or raw or e.reason or '')
-        if e.code == 402 or 'credit' in (code + ' ' + msg).lower():
-            words = 'Brevo has no SMS credit left. Buy SMS credits in Brevo, then send again.'
-        elif e.code in (401, 403) or code in ('unauthorized', 'permission_denied'):
-            words = 'Brevo refused the text (%s). SMS may not be switched on for this Brevo account.' % msg[:120]
-        elif e.code == 429:
-            words = 'Brevo is busy. Try again in a minute.'
-        else:
-            words = 'Brevo %s: %s' % (e.code, msg[:160])
-        return False, {'error': words, 'status': e.code, 'code': code}
-    except Exception as e:
-        return False, {'error': 'Could not reach Brevo: ' + str(e)[:120]}
-
-
-@api.route('/api/send-sms', methods=['POST'])
-def send_sms():
-    """One text to one person (the violation form's "Text the staff member" option).
-    Body: {to, from, text, store}. `from` is a phone number or a short sender name."""
-    au = require_auth(); require_write(au)
-    if au.get('role') not in ('admin', 'super', 'staff'): abort(403)
-    d = request.get_json(force=True, silent=True) or {}
-    to = sms_number(d.get('to'))
-    if not to: return jsonify(ok=False, error='The staff mobile number is not a phone number'), 400
-    if not sms_is_mobile(to): return jsonify(ok=False, error='The staff number is not a mobile, so it cannot get a text'), 400
-    sender = sms_sender(d.get('from'))
-    if not sender:
-        return jsonify(ok=False, error='The sender must be a phone number, or a name of up to 11 letters'), 400
-    text = sms_text(d.get('text'))
-    if not text: return jsonify(ok=False, error='The text is empty'), 400
-    if not os.environ.get('BREVO_API_KEY', ''):
-        return jsonify(ok=False, error='BREVO_API_KEY not set on the server'), 200
-    acct = str(au.get('account_id') or uid(au))
-    mine, total = _sms_quota(acct)
-    if mine >= SMS_DAILY_PER_ACCOUNT or total >= SMS_DAILY_TOTAL:
-        return jsonify(ok=False, error='The daily text limit is reached. Try again tomorrow.'), 429
-    ok, info = _brevo_sms(sender, to, text, tag=str(d.get('tag') or 'violation')[:40])
-    if ok: _sms_quota(acct, take=True)
-    store = d.get('store') if d.get('store') in db.STORES else (au.get('store_id') or 'ALL')
-    try:
-        db.write_audit(who(au), store, 'send', 'sms', info.get('reference') or to, None,
-                       {'to': to, 'from': sender, 'text': text, 'ok': ok, 'parts': info.get('smsCount'),
-                        'error': info.get('error')})
-    except Exception: pass
-    if ok:
-        return jsonify(ok=True, to=to, sender=sender, parts=info.get('smsCount'),
-                       remaining=info.get('remainingCredits'))
-    return jsonify(ok=False, error=info.get('error') or 'not sent'), 200
 
 # ---------- forgot password: email a one-time code, then reset ----------
 def _reset_email_html(name, code):

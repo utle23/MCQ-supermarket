@@ -60,7 +60,7 @@ try:
             sent.append(json.loads(route.request.post_data or '{}'))
             route.fulfill(status=200, content_type='application/json', body=json.dumps({'ok': True, 'sent': 1, 'cc': len(sent[-1].get('cc') or [])}))
         pg.route('**/api/send-email', cap)
-        pg.evaluate("""()=>{ DB.staff.push({id:'T1',name:'Test Person One',store:'Mirrabooka',email:'person1@mcq-test.invalid',phone:'0412 345 678'});
+        pg.evaluate("""()=>{ DB.staff.push({id:'T1',name:'Test Person One',store:'Mirrabooka',email:'person1@mcq-test.invalid'});
                             DB.staff.push({id:'T2',name:'Area Manager Test',store:'Mirrabooka',email:'area@mcq-test.invalid'}); }""")
         new_case(pg, 'Test Person One')
         check('the CC box is on the form', pg.locator('#vio-cc-in').count() == 1)
@@ -94,83 +94,40 @@ try:
         pg.click("button:has-text('Submit Violation')"); pg.wait_for_timeout(1200)
         check('nothing recorded, nothing emailed', not sent and not pg.evaluate("DB.modules.violation.records.some(r=>/khoi/i.test(r.staffName))"))
         check('a manager has no Hidden button', pg.locator("button:has-text('Hidden (')").count() == 0)
-        check('no page errors', not errs, errs)
 
-        print('\n2b. text the staff member (SMS)')
-        sent.clear(); sms = []
-        def cap_sms(route):
-            sms.append(json.loads(route.request.post_data or '{}'))
-            route.fulfill(status=200, content_type='application/json', body=json.dumps({'ok': True, 'to': '61412345678', 'parts': 1}))
-        pg.route('**/api/send-sms', cap_sms)
-        new_case(pg, 'Test Person One')
-        check('the text option is there, off by default',
-              pg.locator('#vio-sms-on').count() == 1 and not pg.is_checked('#vio-sms-on') and not pg.is_visible('#vio-sms-to'))
-        pg.click("button:has-text('Submit Violation')"); pg.wait_for_timeout(1200)
-        check('left off: no text is sent', not sms and len(sent) >= 1, (sms, len(sent)))
+        print('\n2b. preview the email before sending')
         sent.clear()
+        mine = lambda: pg.evaluate("DB.modules.violation.records.filter(r=>r.staffName==='Test Person One').length")
+        n0 = mine()
+        pg.evaluate("location.hash='#/violation'"); pg.wait_for_timeout(800); pg.evaluate("vioTab('new')"); pg.wait_for_timeout(500)
+        pg.click("button:has-text('Preview email')"); pg.wait_for_selector('#mcq-modal .vio-prev-frame', timeout=5000)
+        miss = pg.inner_text('#mcq-modal .vio-prev-warn') if pg.locator('#mcq-modal .vio-prev-warn').count() else ''
+        check('an unfinished form says what is missing', miss.startswith('Still to fill in:') and 'staff member' in miss and 'description' in miss, miss)
+        pg.click("#mcq-modal button:has-text('Back to the form')")
         new_case(pg, 'Test Person One')
-        pg.check('#vio-sms-on')
-        check('ticked: From and To boxes show', pg.is_visible('#vio-sms-from') and pg.is_visible('#vio-sms-to'))
-        check('the staff mobile is filled from the profile', pg.input_value('#vio-sms-to') == '0412 345 678', pg.input_value('#vio-sms-to'))
-        if os.environ.get('SHOT_DIR'):
-            pg.locator('.vio-sms-on').locator('xpath=..').screenshot(path=os.path.join(os.environ['SHOT_DIR'], 'vio_sms.png'))
-        pg.click("button:has-text('Submit Violation')"); pg.wait_for_timeout(800)
-        check('no sender number: nothing recorded yet', not sms and not sent)
-        pg.fill('#vio-sms-from', '0400 111 222')
         pg.fill('#vio-cc-in', 'boss@mcq-test.invalid')            # typed, not yet a chip
-
-        print('\n2c. preview before sending')
         pg.click("button:has-text('Preview email')"); pg.wait_for_selector('#mcq-modal .vio-prev-frame', timeout=5000)
         pg.wait_for_timeout(600)
         meta = pg.inner_text('#mcq-modal .vio-prev-meta')
-        check('preview shows To, CC and the subject', 'person1@mcq-test.invalid' in meta and 'boss@mcq-test.invalid' in meta
-              and 'Violation notice' in meta, meta)
+        check('preview shows From, To, CC and the subject', 'From' in meta and 'person1@mcq-test.invalid' in meta
+              and 'boss@mcq-test.invalid' in meta and 'Violation notice' in meta, meta)
         frame = pg.frame_locator('#mcq-modal .vio-prev-frame').locator('body').inner_text()
-        check('the email itself, as sent', 'Dear Test Person One' in frame and 'Test description (automated test)' in frame
+        check('the email itself, as it will look', 'Dear Test Person One' in frame and 'Test description (automated test)' in frame
               and 'MCQ' in frame, frame[:200])
-        check('and the text message', 'MCQ Mirrabooka: Test Person One' in pg.inner_text('#mcq-modal .vio-prev-sms')
-              and '1 SMS' in pg.inner_text('#mcq-modal'))
-        check('nothing sent or saved by previewing', not sms and not sent and pg.evaluate(
-            "DB.modules.violation.records.filter(r=>r.staffName==='Test Person One').length") == 2)
+        check('nothing missing on a filled form', 'Still to fill in' not in pg.inner_text('#mcq-modal'))
+        check('nothing sent or saved by previewing', not sent and mine() == n0, (len(sent), mine(), n0))
         if os.environ.get('SHOT_DIR'):
             pg.locator('#mcq-modal .lb-panel').screenshot(path=os.path.join(os.environ['SHOT_DIR'], 'vio_preview.png'))
-            pg.set_viewport_size({'width': 390, 'height': 844}); pg.wait_for_timeout(400)
-            pg.screenshot(path=os.path.join(os.environ['SHOT_DIR'], 'vio_preview_phone.png'))
-            pg.set_viewport_size({'width': 1280, 'height': 900})
         pg.click("#mcq-modal button:has-text('Back to the form')")
-        check('back to the form, nothing lost', pg.locator('#mcq-modal').count() == 0 and pg.input_value('#vio-sms-from') == '0400 111 222'
-              and pg.input_value('#vio-desc') == 'Test description (automated test)')
+        check('back to the form, nothing lost', pg.locator('#mcq-modal').count() == 0
+              and pg.input_value('#vio-desc') == 'Test description (automated test)' and pg.input_value('#vio-staff') == 'Test Person One')
         pg.click("button:has-text('Preview email')"); pg.wait_for_selector('#mcq-modal')
+        subj = pg.inner_text('#mcq-modal .vio-prev-meta')
         pg.click("#mcq-modal button:has-text('Submit Violation')"); pg.wait_for_timeout(2000)
-        check('submitted from the preview', pg.locator('#mcq-modal').count() == 0)
-        check('one text sent', len(sms) == 1, sms)
-        m = sms[0] if sms else {}
-        check('from and to as typed', m.get('to') == '0412 345 678' and m.get('from') == '0400 111 222', m)
-        txt = m.get('text') or ''
-        check('the text names the store, the person, the rule and the step, in one SMS',
-              txt.startswith('MCQ Mirrabooka: Test Person One, a violation was recorded on ') and '(Verbal Discussion). Please see your manager.' in txt and len(txt) <= 160, txt)
-        check('the email still went too', len(sent) == 1)
-        check('the record says it was texted', pg.evaluate(
-            "(DB.modules.violation.records.find(r=>r.staffName==='Test Person One'&&r.sms)||{sms:{}}).sms.status") == 'sent')
-        check('the card shows it', 'Texted to 0412 345 678' in pg.inner_text('#content'))
-        check('the sender is remembered on this device', pg.evaluate("localStorage.getItem('mcq_vio_sms_from')") == '0400 111 222')
-
-        pg.unroute('**/api/send-sms')
-        pg.route('**/api/send-sms', lambda route: route.fulfill(status=200, content_type='application/json',
-                 body=json.dumps({'ok': False, 'error': 'Brevo has no SMS credit left. Buy SMS credits in Brevo, then send again.'})))
-        new_case(pg, 'Area Manager Test')          # no mobile on the profile
-        pg.check('#vio-sms-on')
-        check('no mobile on the profile: it says so; the sender is filled in',
-              pg.input_value('#vio-sms-to') == '' and 'No mobile' in pg.inner_text('#vio-sms-tohint')
-              and pg.input_value('#vio-sms-from') == '0400 111 222', (pg.input_value('#vio-sms-to'), pg.inner_text('#vio-sms-tohint')))
-        pg.fill('#vio-sms-to', '08 9345'); pg.click("button:has-text('Submit Violation')"); pg.wait_for_timeout(600)
-        check('a number too short is refused', not pg.evaluate("DB.modules.violation.records.some(r=>r.staffName==='Area Manager Test')"))
-        pg.fill('#vio-sms-to', '0499 888 777')
-        pg.click("button:has-text('Submit Violation')"); pg.wait_for_timeout(2000)
-        check('a failed text is shown on screen', 'Text NOT sent' in pg.inner_text('#toast'), pg.inner_text('#toast') if pg.locator('#toast').count() else None)
-        check('and kept on the record', pg.evaluate(
-            "(DB.modules.violation.records.find(r=>r.staffName==='Area Manager Test')||{sms:{}}).sms.status") == 'failed')
-        check('the card shows why', 'not sent: Brevo has no SMS credit' in pg.inner_text('#content'))
+        check('submitted from the preview', pg.locator('#mcq-modal').count() == 0 and mine() == n0 + 1, (mine(), n0))
+        emp = [m for m in sent if any(t.get('email') == 'person1@mcq-test.invalid' for t in m.get('to', []))]
+        check('the email sent is the one previewed', len(emp) == 1 and emp[0].get('subject', '#') in subj
+              and [x['email'] for x in emp[0].get('cc') or []] == ['boss@mcq-test.invalid'], emp)
         check('no page errors', not errs, errs)
         pg.context.close()
 
