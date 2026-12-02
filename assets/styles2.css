@@ -2389,3 +2389,6 @@ html,body{max-width:100%}
 .vio-prev-warn{color:#b45309;font-weight:600}
 .vio-prev-frame{display:block;width:100%;height:520px;border:1px solid var(--line);border-radius:12px;background:#f1f5f9}
 .vio-prev-actions{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:14px}
+.vio-speak{cursor:pointer;align-items:flex-start;line-height:1.45;font-weight:600}
+.vio-speak input{margin-top:3px!important;flex:0 0 auto}
+.vio-speak i{font-weight:500;color:var(--muted)}

@@ -128,6 +128,31 @@ try:
         emp = [m for m in sent if any(t.get('email') == 'person1@mcq-test.invalid' for t in m.get('to', []))]
         check('the email sent is the one previewed', len(emp) == 1 and emp[0].get('subject', '#') in subj
               and [x['email'] for x in emp[0].get('cc') or []] == ['boss@mcq-test.invalid'], emp)
+        SPEAK = 'Please speak with your manager'
+        check('by default the email has the "speak with your manager" line', bool(emp) and SPEAK in emp[0].get('html', ''))
+
+        print('\n2c. leave out the "speak with your manager" line')
+        sent.clear()
+        new_case(pg, 'Test Person One')
+        check('the option is there, ticked', pg.locator('#vio-speak').count() == 1 and pg.is_checked('#vio-speak'))
+        pg.uncheck('#vio-speak')
+        pg.click("button:has-text('Preview email')"); pg.wait_for_selector('#mcq-modal .vio-prev-frame'); pg.wait_for_timeout(500)
+        frame = pg.frame_locator('#mcq-modal .vio-prev-frame').locator('body').inner_text()
+        check('unticked: the preview leaves it out', SPEAK not in frame and 'MCQ Management' in frame, frame[-200:])
+        if os.environ.get('SHOT_DIR'):
+            pg.click("#mcq-modal button:has-text('Back to the form')")
+            pg.locator('.vio-speak').locator('xpath=..').screenshot(path=os.path.join(os.environ['SHOT_DIR'], 'vio_speak.png'))
+            pg.click("button:has-text('Preview email')"); pg.wait_for_selector('#mcq-modal')
+        pg.click("#mcq-modal button:has-text('Submit Violation')"); pg.wait_for_timeout(2000)
+        emp = [m for m in sent if any(t.get('email') == 'person1@mcq-test.invalid' for t in m.get('to', []))]
+        check('and the email sent leaves it out', len(emp) == 1 and SPEAK not in emp[0].get('html', '') and 'Dear Test Person One' in emp[0].get('html', ''),
+              emp[0].get('html', '')[-400:] if emp else sent)
+        new_case(pg, 'Test Person One')
+        check('this device remembers: next form starts unticked', not pg.is_checked('#vio-speak'))
+        pg.check('#vio-speak')
+        pg.click("button:has-text('Preview email')"); pg.wait_for_selector('#mcq-modal .vio-prev-frame'); pg.wait_for_timeout(500)
+        check('ticked again: back in', SPEAK in pg.frame_locator('#mcq-modal .vio-prev-frame').locator('body').inner_text())
+        pg.click("#mcq-modal button:has-text('Back to the form')")
         check('no page errors', not errs, errs)
         pg.context.close()
 

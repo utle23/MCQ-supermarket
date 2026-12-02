@@ -199,6 +199,8 @@ function vioNew(){
               <datalist id="vio-cc-dl">${vioCcOptions()}</datalist>
             </div>
             <div class="vio-cc-hint">Each person here gets a copy of the email sent to the staff member.</div></div>
+          <div class="field full"><label class="check-row vio-speak"><input type="checkbox" id="vio-speak" ${vioSpeakOn()?'checked':''}>
+            <span>Include in the email: <i>“${esc(VIO_SPEAK_LINE)}”</i></span></label></div>
         </div>
         <button class="btn block" style="margin-top:14px" onclick="vioPreview()"><i class="fas fa-eye"></i>&nbsp; Preview email</button>
         <button class="btn block lg" style="margin-top:8px;background:linear-gradient(135deg,#e53935,#c62828);color:#fff;border:0" onclick="vioSubmit()"><i class="fas fa-save"></i>&nbsp; Submit Violation</button>
@@ -255,9 +257,14 @@ function vioPick(code){ const r=DB.violationRules.find(x=>x.code===code); if(!r)
   document.querySelectorAll('.vrule').forEach(c=>c.classList.remove('active')); event.currentTarget.classList.add('active');
   const ri=$('#vio-rule'); if(ri) ri.value=r.title; const sv=$('#vio-sev2'); if(sv) sv.value=r.severity; const ac=$('#vio-action'); if(ac&&!ac.value) ac.value=r.action; }
 // The violation email, word for word — the one place it is written, so Preview shows exactly what is sent.
+const VIO_SPEAK_LINE='Please speak with your manager — if they accept your reason they will remove the violation. This is a formal record.';
+const VIO_SPEAK_KEY='mcq_vio_speak_line';   // this device's last choice (default: include)
+function vioSpeakOn(){ try{ return localStorage.getItem(VIO_SPEAK_KEY)!=='0'; }catch(e){ return true; } }
+function vioSpeakChecked(){ const e=document.getElementById('vio-speak'); return e?!!e.checked:vioSpeakOn(); }
 function vioEmailParts(p){
   const {staff,store,ruleTitle,severity,step,created,desc,action,followUp}=p;
-  const body=`Dear ${staff},\n\nA violation has been recorded against you:\n\n• Store: ${store}\n• Rule: ${ruleTitle}\n• Severity: ${severity}\n• Warning step: ${step}\n• Date: ${created}\n\nDescription:\n${desc}\n${action?('\nAction taken: '+action):''}${followUp?('\nFollow-up date: '+followUp):''}\n\nPlease speak with your manager — if they accept your reason they will remove the violation. This is a formal record.\n\n— MCQ Management`;
+  const speak=p.speak!==false;
+  const body=`Dear ${staff},\n\nA violation has been recorded against you:\n\n• Store: ${store}\n• Rule: ${ruleTitle}\n• Severity: ${severity}\n• Warning step: ${step}\n• Date: ${created}\n\nDescription:\n${desc}\n${action?('\nAction taken: '+action):''}${followUp?('\nFollow-up date: '+followUp):''}${speak?('\n\n'+VIO_SPEAK_LINE):''}\n\n— MCQ Management`;
   const subject=`MCQ ${store} · Violation notice — ${ruleTitle} (${step})`;
   return {subject,body};
 }
@@ -269,7 +276,7 @@ function vioPreview(){
   const store=val('vio-store')||State.branch, step=val('vio-step')||'Verbal Discussion';
   const p={staff:staff||'(staff member)', store, ruleTitle:(State.vio&&State.vio.ruleTitle)||'(pick a rule)',
     severity:val('vio-sev2')||'Minor', step, created:perthDT(), desc:val('vio-desc')||'(description)',
-    action:val('vio-action'), followUp:val('vio-follow')};
+    action:val('vio-action'), followUp:val('vio-follow'), speak:vioSpeakChecked()};
   const {subject,body}=vioEmailParts(p);
   const cfg=(window.mcqEmail&&mcqEmail.cfg)?mcqEmail.cfg():{};
   const sm=staff&&(typeof staffByName==='function')&&staffByName(staff);
@@ -319,7 +326,7 @@ function mcqCreateViolation(o){
   if(window.persist) window.persist();
   // email the employee + office recipients
   try{
-    const {subject,body}=vioEmailParts({staff,store,ruleTitle,severity,step,created:rec.created,desc,action,followUp});
+    const {subject,body}=vioEmailParts({staff,store,ruleTitle,severity,step,created:rec.created,desc,action,followUp,speak:o.speakLine!==false});
     const sm=(typeof staffByName==='function')&&staffByName(staff);
     const cc=(o.cc||[]).filter(r=>r&&vioEmailOk(r.email));
     if(sm&&sm.email&&window.mcqEmail){ mcqEmail._brevo([{email:sm.email,name:sm.name}],subject,body,mcqEmail.cfg(),{cc}); toast('📧 Violation emailed to '+sm.name+(cc.length?(' · CC '+cc.length):'')); }
@@ -359,9 +366,11 @@ function vioSubmit(){
   const pending=($('#vio-cc-in')&&$('#vio-cc-in').value||'').trim();
   if(pending){ vioCcAdd(pending); if(($('#vio-cc-in').value||'').trim()) return; }   // a typed address that is not valid: fix it first
   const cc=((State.vio&&State.vio.cc)||[]).slice();
+  const speakLine=vioSpeakChecked();
   const rec=mcqCreateViolation({staff,store,ruleTitle:State.vio.ruleTitle,severity:$('#vio-sev2').value,step,
-    description:desc,action:$('#vio-action').value,followUp:$('#vio-follow').value,cc});
+    description:desc,action:$('#vio-action').value,followUp:$('#vio-follow').value,cc,speakLine});
   if(!rec) return;
+  try{ localStorage.setItem(VIO_SPEAK_KEY,speakLine?'1':'0'); }catch(e){}
   if(cc.length) vioCcRemember(cc);
   State.vio={rule:'',sev:'Minor',step:'Verbal Discussion',tab:'records'}; toast(`✓ Violation logged · ${step}`); buildSidebar(); renderViolation();
 }
