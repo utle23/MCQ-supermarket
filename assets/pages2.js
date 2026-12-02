@@ -154,7 +154,7 @@ function vioRecords(){
       <div class="vcard-h"><i class="fas ${info?'fa-door-open':(removed?'fa-ban':'fa-triangle-exclamation')}" style="color:${col}"></i><b style="${removed?'text-decoration:line-through;text-decoration-color:#cbd5e1':''}">${esc(v.category)}</b>
         ${info?`<span class="badge" style="background:#e0f2fe;color:#0369a1">ℹ️ Not a violation</span>`:(removed?`<span class="badge" style="background:#e2e8f0;color:#475569;font-weight:800">🚫 ${esc(String(v.status||'Removed'))}</span>`:`<span class="badge ${toneOf(v.severity)}">${esc(v.severity)}</span><span class="badge ${toneOf(v.step)}">${esc(v.step||'')}</span><span class="badge ${toneOf(v.status)}">${esc(v.status)}</span>`)}
         <span class="vcard-meta">👤 ${esc(v.staffName)} · 🏪 ${esc(v.store||'')} · ${esc((v.created||'').slice(0,16))}</span></div>
-      <div class="vcard-b">${esc(v.description||'')}${v.photo?`<div style="margin-top:8px"><img src="${imgSrc(v.photo)}" data-pref="${esc(v.photo)}" alt="" style="max-height:120px;border-radius:10px;border:1px solid var(--line);cursor:zoom-in" onclick="event.stopPropagation();openLightbox('${ckJS(imgSrc(v.photo))}')"></div>`:''}${info&&v.reasonNote?`<div style="margin-top:6px;color:#0369a1">📝 Reason: ${esc(v.reasonNote)}</div>`:''}${removed&&v.removeReason?`<div style="margin-top:6px;color:#64748b">🚫 Removed reason: ${esc(v.removeReason)}${v.removedBy?' · by '+esc(v.removedBy):''}</div>`:''}</div>
+      <div class="vcard-b">${esc(v.description||'')}${v.photo?`<div style="margin-top:8px"><img src="${imgSrc(v.photo)}" data-pref="${esc(v.photo)}" alt="" style="max-height:120px;border-radius:10px;border:1px solid var(--line);cursor:zoom-in" onclick="event.stopPropagation();openLightbox('${ckJS(imgSrc(v.photo))}')"></div>`:''}${vioSmsLine(v)}${info&&v.reasonNote?`<div style="margin-top:6px;color:#0369a1">📝 Reason: ${esc(v.reasonNote)}</div>`:''}${removed&&v.removeReason?`<div style="margin-top:6px;color:#64748b">🚫 Removed reason: ${esc(v.removeReason)}${v.removedBy?' · by '+esc(v.removedBy):''}</div>`:''}</div>
       ${info&&vioCanManage()?`<div style="padding:0 14px 12px"><button class="btn xs" onclick="vioNotePrompt('${ckJS(v.id)}','${ckJS(v.store||'')}','${ckJS(v.staffName||'')}')"><i class="fas fa-pen"></i>&nbsp; ${v.reasonNote?'Edit reason':'Note reason'}</button></div>`:''}
     </div>`; }).join('');
   const vRecStore=isSuper()?((State.vio&&State.vio.recStore)||'ALL'):State.branch;
@@ -199,12 +199,72 @@ function vioNew(){
               <datalist id="vio-cc-dl">${vioCcOptions()}</datalist>
             </div>
             <div class="vio-cc-hint">Each person here gets a copy of the email sent to the staff member.</div></div>
+          <div class="field full">
+            <label class="check-row vio-sms-on"><input type="checkbox" id="vio-sms-on" onchange="vioSmsToggle(this.checked)"> 📱 Also text the staff member (SMS)</label>
+            <div class="vio-sms" id="vio-sms-box" hidden>
+              <div class="grid2">
+                <div class="field"><label for="vio-sms-from">From: store or your mobile</label>
+                  <input id="vio-sms-from" inputmode="tel" autocomplete="off" placeholder="04xx xxx xxx" value="${esc(vioSmsFromSaved())}"></div>
+                <div class="field"><label for="vio-sms-to">To: staff mobile</label>
+                  <input id="vio-sms-to" inputmode="tel" autocomplete="off" placeholder="04xx xxx xxx" oninput="this.dataset.auto=''">
+                  <div class="vio-cc-hint" id="vio-sms-tohint"></div></div>
+              </div>
+              <div class="vio-cc-hint">The text gives the rule, the warning step and the date, and asks them to speak with their manager. Replies go to the sender number, so use a number your store owns. Each text uses Brevo SMS credit.</div>
+            </div></div>
         </div>
-        <button class="btn block lg" style="margin-top:14px;background:linear-gradient(135deg,#e53935,#c62828);color:#fff;border:0" onclick="vioSubmit()"><i class="fas fa-save"></i>&nbsp; Submit Violation</button>
+        <button class="btn block" style="margin-top:14px" onclick="vioPreview()"><i class="fas fa-eye"></i>&nbsp; Preview email</button>
+        <button class="btn block lg" style="margin-top:8px;background:linear-gradient(135deg,#e53935,#c62828);color:#fff;border:0" onclick="vioSubmit()"><i class="fas fa-save"></i>&nbsp; Submit Violation</button>
       </div></div>
       <div><div class="section-title" style="margin-top:0">Rule catalog</div><div class="vrule-grid">${ruleCards}</div></div>
     </div>`;
 }
+/* ---- Text the staff member (SMS via the server's Brevo): the sender number is remembered on
+   this device; the staff mobile comes from their profile and can be typed over ---- */
+const VIO_SMS_FROM='mcq_vio_sms_from';
+function vioSmsFromSaved(){ try{ return localStorage.getItem(VIO_SMS_FROM)||''; }catch(e){ return ''; } }
+function vioPhoneOk(p){ p=String(p||'').trim(); const n=p.replace(/\D/g,'').length; return /^[+\d\s().-]+$/.test(p) && n>=8 && n<=15; }
+function vioSenderOk(s){ s=String(s||'').trim(); const t=s.replace(/\s+/g,''); return vioPhoneOk(s) || (/^[A-Za-z0-9]{1,11}$/.test(t) && /[A-Za-z]/.test(t)); }
+function vioSmsToggle(on){ State.vio.sms=!!on; const b=$('#vio-sms-box'); if(b) b.hidden=!on; if(on){ vioSmsFill(); const f=$('#vio-sms-from'); if(f&&!f.value) f.focus(); } }
+function vioSmsFill(){
+  const inp=$('#vio-sms-to'); if(!inp) return;
+  if(inp.value.trim() && inp.dataset.auto!=='1') return;               // typed by hand: keep it
+  const name=($('#vio-staff')&&$('#vio-staff').value)||'';
+  const sm=name&&(typeof staffByName==='function')&&staffByName(name); const ph=String((sm&&sm.phone)||'').trim();
+  inp.value=ph; inp.dataset.auto=ph?'1':'';
+  const h=$('#vio-sms-tohint');
+  if(h) h.textContent=!sm?'':(ph?('From '+sm.name+'’s staff profile'):('No mobile on '+sm.name+'’s profile. Type it here.'));
+}
+function vioSmsText(rec){
+  // one SMS (160 characters) where it can be: a long rule name is shortened, never the rest
+  const d=String(rec.created||'').slice(0,10).split('-'), when=d.length===3?(d[2]+'/'+d[1]):'';
+  const head='MCQ '+rec.store+': '+rec.staffName+', a violation was recorded'+(when?(' on '+when):'')+': ';
+  const tail=' ('+rec.step+'). Please see your manager.';
+  let rule=String(rec.category||'');
+  const room=160-head.length-tail.length;
+  if(rule.length>room) rule=room>12?(rule.slice(0,room-3).trim()+'...'):rule;
+  return head+rule+tail;
+}
+function vioSmsSend(rec,sms){
+  if(!window.mcqSendSms) return;
+  rec.sms={to:sms.to,from:sms.from,at:perthDT(),status:'sending'};
+  mcqSendSms({to:sms.to,from:sms.from,text:vioSmsText(rec),store:rec.store,tag:'violation'}).then(r=>{
+    r=r||{};
+    const res=Object.assign({},rec.sms,{status:r.ok?'sent':'failed'});
+    if(!r.ok) res.error=String(r.error||'No answer from the server').slice(0,200);
+    rec.sms=res;
+    // the store may have reloaded meanwhile: put the result on the record the app holds now
+    const live=((DB.modules.violation&&DB.modules.violation.records)||[]).find(x=>x&&x.id===rec.id);
+    if(live) live.sms=res;
+    if(window.persist) window.persist();
+    vioSmsRepaint(rec);
+    toast(r.ok?('📱 Text sent to '+sms.to):('📱 Text NOT sent: '+rec.sms.error));
+  });
+}
+function vioSmsLine(v){ const s=v&&v.sms; if(!s||!s.to) return '';
+  const txt=s.status==='failed'?('Text to '+esc(s.to)+' not sent: '+esc(s.error||''))
+          :s.status==='sending'?('Sending a text to '+esc(s.to)+'…'):('Texted to '+esc(s.to)+(s.at?' · '+esc(s.at):''));
+  return `<div class="vio-sms-line" data-sms="${esc(v.id)}" style="margin-top:6px;color:${s.status==='failed'?'#b91c1c':'#475569'}">📱 ${txt}</div>`; }
+function vioSmsRepaint(rec){ document.querySelectorAll('.vio-sms-line').forEach(el=>{ if(el.getAttribute('data-sms')===rec.id) el.outerHTML=vioSmsLine(rec); }); }
 /* ---- CC on the violation email: pick people or type any address, as many as needed ---- */
 const VIO_CC_RECENT='mcq_vio_cc_recent';
 function vioEmailOk(e){ return /^[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;]+$/.test(String(e||'').trim()); }
@@ -253,6 +313,57 @@ window.vioCcAdd=vioCcAdd; window.vioCcInput=vioCcInput; window.vioCcKey=vioCcKey
 function vioPick(code){ const r=DB.violationRules.find(x=>x.code===code); if(!r) return; State.vio.rule=code; State.vio.ruleTitle=r.title; State.vio.sev=r.severity;
   document.querySelectorAll('.vrule').forEach(c=>c.classList.remove('active')); event.currentTarget.classList.add('active');
   const ri=$('#vio-rule'); if(ri) ri.value=r.title; const sv=$('#vio-sev2'); if(sv) sv.value=r.severity; const ac=$('#vio-action'); if(ac&&!ac.value) ac.value=r.action; }
+// The violation email, word for word — the one place it is written, so Preview shows exactly what is sent.
+function vioEmailParts(p){
+  const {staff,store,ruleTitle,severity,step,created,desc,action,followUp}=p;
+  const body=`Dear ${staff},\n\nA violation has been recorded against you:\n\n• Store: ${store}\n• Rule: ${ruleTitle}\n• Severity: ${severity}\n• Warning step: ${step}\n• Date: ${created}\n\nDescription:\n${desc}\n${action?('\nAction taken: '+action):''}${followUp?('\nFollow-up date: '+followUp):''}\n\nPlease speak with your manager — if they accept your reason they will remove the violation. This is a formal record.\n\n— MCQ Management`;
+  const subject=`MCQ ${store} · Violation notice — ${ruleTitle} (${step})`;
+  return {subject,body};
+}
+/* Preview: the email (and the text, if ticked) as the staff member will get it, from what is
+   on the form now. Nothing is saved or sent from here. */
+function vioPreview(){
+  const val=id=>{ const e=document.getElementById(id); return e?String(e.value||'').trim():''; };
+  let staff=val('vio-staff'); if(staff.startsWith('—')) staff='';
+  const store=val('vio-store')||State.branch, step=val('vio-step')||'Verbal Discussion';
+  const p={staff:staff||'(staff member)', store, ruleTitle:(State.vio&&State.vio.ruleTitle)||'(pick a rule)',
+    severity:val('vio-sev2')||'Minor', step, created:perthDT(), desc:val('vio-desc')||'(description)',
+    action:val('vio-action'), followUp:val('vio-follow')};
+  const {subject,body}=vioEmailParts(p);
+  const cfg=(window.mcqEmail&&mcqEmail.cfg)?mcqEmail.cfg():{};
+  const sm=staff&&(typeof staffByName==='function')&&staffByName(staff);
+  const cc=((State.vio&&State.vio.cc)||[]).slice(); const typed=val('vio-cc-in');
+  if(typed&&vioEmailOk(typed)&&!cc.some(r=>r.email.toLowerCase()===typed.toLowerCase())) cc.push({email:typed,name:typed});
+  const office=(window.mcqEmail&&mcqEmail.recipients)?mcqEmail.recipients('violation'):[];
+  const who=r=>esc(r.name&&r.name!==r.email?(r.name+' <'+r.email+'>'):r.email);
+  const to=!staff?'<span class="muted">Pick a staff member</span>'
+    :(sm&&sm.email)?who({name:sm.name,email:sm.email})
+    :`<span class="vio-prev-warn">${esc(staff)} has no email on file${cc.length?': this email goes to the CC list instead':', so nobody gets this email'}</span>`;
+  const missing=[!staff&&'staff member',!(State.vio&&State.vio.ruleTitle)&&'rule',!val('vio-desc')&&'description'].filter(Boolean);
+  const html=(window.mcqEmail&&mcqEmail._html)?mcqEmail._html(subject,body):('<pre>'+esc(body)+'</pre>');
+  let smsBox='';
+  if(State.vio&&State.vio.sms){
+    const t=vioSmsText({store,staffName:p.staff,created:p.created,category:p.ruleTitle,step});
+    smsBox=`<div class="vio-prev-sec">📱 Text message</div>
+      <div class="vio-prev-meta"><div><b>From</b><span>${esc(val('vio-sms-from')||'(sender number)')}</span></div><div><b>To</b><span>${esc(val('vio-sms-to')||'(staff mobile)')}</span></div></div>
+      <div class="vio-prev-sms">${esc(t)}</div><div class="vio-cc-hint">${t.length} characters · ${t.length<=160?1:Math.ceil(t.length/153)} SMS</div>`;
+  }
+  mcqModal('👁 Preview', `
+    ${missing.length?`<div class="vio-prev-warn" style="margin-bottom:10px">Still to fill in: ${missing.join(', ')}</div>`:''}
+    <div class="vio-prev-sec">📧 Email</div>
+    <div class="vio-prev-meta">
+      <div><b>From</b><span>${esc((cfg.fromName||'MCQ Supermarket Notification')+(cfg.fromEmail?' <'+cfg.fromEmail+'>':''))}</span></div>
+      <div><b>To</b><span>${to}</span></div>
+      <div><b>CC</b><span>${cc.length?cc.map(who).join(', '):'<span class="muted">nobody</span>'}</span></div>
+      <div><b>Subject</b><span>${esc(subject)}</span></div>
+      ${office.length?`<div><b>Office copy</b><span>${office.map(who).join(', ')} <span class="muted">(separate email, from Email settings)</span></span></div>`:''}
+    </div>
+    <iframe class="vio-prev-frame" title="Email preview" sandbox="allow-same-origin" srcdoc="${esc(html)}"
+      onload="try{this.style.height=(this.contentDocument.documentElement.scrollHeight+4)+'px'}catch(e){}"></iframe>
+    ${smsBox}
+    <div class="vio-prev-actions"><button class="btn" onclick="mcqModalClose()">Back to the form</button>
+      <button class="btn" style="background:linear-gradient(135deg,#e53935,#c62828);color:#fff;border:0" onclick="mcqModalClose();vioSubmit()"><i class="fas fa-save"></i>&nbsp; Submit Violation</button></div>`, {wide:true});
+}
 // Shared violation-creation core — used by the manual form (vioSubmit) AND the AI Assistant,
 // so both paths create identical records + side-effects (record, audit, save, email, inbox).
 function mcqCreateViolation(o){
@@ -275,14 +386,15 @@ function mcqCreateViolation(o){
   if(window.persist) window.persist();
   // email the employee + office recipients
   try{
-    const body=`Dear ${staff},\n\nA violation has been recorded against you:\n\n• Store: ${store}\n• Rule: ${ruleTitle}\n• Severity: ${severity}\n• Warning step: ${step}\n• Date: ${rec.created}\n\nDescription:\n${desc}\n${action?('\nAction taken: '+action):''}${followUp?('\nFollow-up date: '+followUp):''}\n\nPlease speak with your manager — if they accept your reason they will remove the violation. This is a formal record.\n\n— MCQ Management`;
-    const subject=`MCQ ${store} · Violation notice — ${ruleTitle} (${step})`;
+    const {subject,body}=vioEmailParts({staff,store,ruleTitle,severity,step,created:rec.created,desc,action,followUp});
     const sm=(typeof staffByName==='function')&&staffByName(staff);
     const cc=(o.cc||[]).filter(r=>r&&vioEmailOk(r.email));
     if(sm&&sm.email&&window.mcqEmail){ mcqEmail._brevo([{email:sm.email,name:sm.name}],subject,body,mcqEmail.cfg(),{cc}); toast('📧 Violation emailed to '+sm.name+(cc.length?(' · CC '+cc.length):'')); }
     else if(cc.length&&window.mcqEmail){ mcqEmail._brevo(cc,subject,body,mcqEmail.cfg()); toast('📧 '+staff+' has no email on file — the notice went to the CC list'); }
     if(window.mcqEmail&&mcqEmail.notify) mcqEmail.notify('violation',subject,body,{});
   }catch(e){}
+  // a text to the staff member's mobile, when the form asked for one
+  try{ if(o.sms&&o.sms.to&&o.sms.from) vioSmsSend(rec,o.sms); }catch(e){}
   // → the employee's own inbox (violation notice) + Superadmin inbox (all stores)
   try{ if(window.mcqMsgSend){ const smi=(typeof staffByName==='function')&&staffByName(staff);
     mcqMsgSend({kind:'violation', store, to_staff_id:(smi&&smi.id)||null,
@@ -316,9 +428,17 @@ function vioSubmit(){
   const pending=($('#vio-cc-in')&&$('#vio-cc-in').value||'').trim();
   if(pending){ vioCcAdd(pending); if(($('#vio-cc-in').value||'').trim()) return; }   // a typed address that is not valid: fix it first
   const cc=((State.vio&&State.vio.cc)||[]).slice();
+  let sms=null;
+  if(State.vio.sms){
+    const to=(($('#vio-sms-to')&&$('#vio-sms-to').value)||'').trim(), from=(($('#vio-sms-from')&&$('#vio-sms-from').value)||'').trim();
+    if(!vioPhoneOk(to)){ toast('Type the staff member’s mobile number, or untick “Also text the staff member”'); $('#vio-sms-to').focus(); return; }
+    if(!vioSenderOk(from)){ toast('Type the sender number (your store’s or your own mobile)'); $('#vio-sms-from').focus(); return; }
+    sms={to,from};
+  }
   const rec=mcqCreateViolation({staff,store,ruleTitle:State.vio.ruleTitle,severity:$('#vio-sev2').value,step,
-    description:desc,action:$('#vio-action').value,followUp:$('#vio-follow').value,cc});
+    description:desc,action:$('#vio-action').value,followUp:$('#vio-follow').value,cc,sms});
   if(!rec) return;
+  if(sms){ try{ localStorage.setItem(VIO_SMS_FROM,sms.from); }catch(e){} }
   if(cc.length) vioCcRemember(cc);
   State.vio={rule:'',sev:'Minor',step:'Verbal Discussion',tab:'records'}; toast(`✓ Violation logged · ${step}`); buildSidebar(); renderViolation();
 }
@@ -326,6 +446,7 @@ function vioSubmit(){
    after this new one, standing = ladder(activeCount + 1). 1-3 Verbal, 4 Written, 5 Final, 6+ Termination. */
 function vioStaffChange(){
   const staff=$('#vio-staff').value, wrap=$('#vio-suggest-wrap'), hint=$('#vio-suggest'), tag=$('#vio-step-auto');
+  if(State.vio&&State.vio.sms) vioSmsFill();
   if(!staff){ if(wrap)wrap.style.display='none'; if(tag)tag.style.display='none'; return; }
   const cur=vioStanding(staff), afterIdx=vioStepIdxForCount(cur.count+1), next=VIO_STEPS[afterIdx];
   const sel=$('#vio-step'); if(sel) sel.value=next; State.vio.step=next;

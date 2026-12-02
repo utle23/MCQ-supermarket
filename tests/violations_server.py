@@ -140,6 +140,69 @@ try:
     check('signed out cannot send', cl.post('/api/send-email', json={'to': [{'email': 'a@mcq-test.invalid'}]}).status_code == 401)
     urllib.request.urlopen = real_open
     os.environ.pop('BREVO_API_KEY', None)
+
+    print('\n5. a text (SMS) to the staff member')
+    import io, urllib.error
+    N = backend.sms_number
+    check('local mobile gets 61', N('0412 345 678') == '61412345678', N('0412 345 678'))
+    check('+61, +61 (0) and no-0 forms', N('+61 412 345 678') == N('+61 (0)412-345-678') == N('412345678') == '61412345678',
+          (N('+61 412 345 678'), N('+61 (0)412-345-678'), N('412345678')))
+    check('overseas number kept', N('+44 7700 900123') == '447700900123', N('+44 7700 900123'))
+    check('not a number', N('call me') is None and N('123') is None and N('') is None)
+    check('a landline is not a mobile', not backend.sms_is_mobile(N('(08) 9345 6789')) and backend.sms_is_mobile('61412345678'))
+    S = backend.sms_sender
+    check('sender: a phone number', S('0400 111 222') == '61400111222', S('0400 111 222'))
+    check('sender: a short name', S('MCQ Morley') == 'MCQMorley', S('MCQ Morley'))
+    check('sender: too long or empty is refused', S('MCQ Supermarket') is None and S('') is None and S('12') is None)
+    t = backend.sms_text('MCQ Morley: Hi Lê Tấn Đạt — “late” 😀 ' + 'x' * 600)
+    check('text is plain (no accents/emoji) and at most 3 parts', t.startswith('MCQ Morley: Hi Le Tan Dat - "late"') and len(t) == 459, t[:60])
+
+    sms_sent = []
+    class _SmsResp:
+        status = 201
+        def __enter__(s): return s
+        def __exit__(s, *a): return False
+        def read(s): return json.dumps({'reference': 'ref-1', 'messageId': 1, 'smsCount': 1, 'remainingCredits': 9.3}).encode()
+    def fake_open(req, **k):
+        sms_sent.append((req.full_url, json.loads(req.data.decode()), dict(req.header_items())))
+        return _SmsResp()
+    urllib.request.urlopen = fake_open
+    os.environ['BREVO_API_KEY'] = 'test-not-a-key'
+    body = {'to': '0412 345 678', 'from': '0400 111 222', 'text': 'MCQ Mirrabooka: Hi Test, a violation was recorded.', 'store': 'Mirrabooka'}
+    r = cl.post('/api/send-sms', headers=H(mgr), json=body)
+    j = r.get_json() or {}
+    url, pay, hdr = sms_sent[-1] if sms_sent else ('', {}, {})
+    check('a manager sends a text', r.status_code == 200 and j.get('ok') and j.get('parts') == 1, (r.status_code, j))
+    check('to Brevo\'s SMS address with the key in a header', url == 'https://api.brevo.com/v3/transactionalSMS/sms'
+          and hdr.get('Api-key') == 'test-not-a-key', (url, list(hdr)))
+    check('numbers in international form, transactional',
+          pay.get('recipient') == '61412345678' and pay.get('sender') == '61400111222' and pay.get('type') == 'transactional', pay)
+    c = db.connect(); a = c.execute("SELECT * FROM audit_logs WHERE entity_type='sms' ORDER BY rowid DESC LIMIT 1").fetchone(); c.close()
+    check('logged in the audit', a is not None and json.loads(a['after_json'])['to'] == '61412345678')
+    check('a lead (staff) can send too', cl.post('/api/send-sms', headers=H(db.issue_token('staff', 'Mirrabooka', staff_name='Lead (test)')), json=body).get_json().get('ok'))
+    check('employees cannot', cl.post('/api/send-sms', headers=H(emp), json=body).status_code == 403)
+    check('signed out cannot', cl.post('/api/send-sms', json=body).status_code == 401)
+    n_before = len(sms_sent)
+    check('a landline is refused before Brevo', cl.post('/api/send-sms', headers=H(mgr), json=dict(body, to='08 9345 6789')).status_code == 400)
+    check('a bad sender is refused before Brevo', cl.post('/api/send-sms', headers=H(mgr), json=dict(body, **{'from': 'MCQ Supermarket'})).status_code == 400)
+    check('an empty text is refused', cl.post('/api/send-sms', headers=H(mgr), json=dict(body, text='  ')).status_code == 400)
+    check('none of those reached Brevo', len(sms_sent) == n_before)
+
+    def no_credit(req, **k):
+        raise urllib.error.HTTPError(req.full_url, 402, 'Payment Required', {}, io.BytesIO(b'{"code":"not_enough_credits","message":"Not enough credits"}'))
+    urllib.request.urlopen = no_credit
+    q0 = (db.get_setting('sms:count') or {}).get('n', {}).get('_total')
+    j = cl.post('/api/send-sms', headers=H(mgr), json=body).get_json()
+    check('no Brevo credit: said in plain words', j.get('ok') is False and 'SMS credit' in j.get('error', ''), j)
+    check('a failed text is not counted', (db.get_setting('sms:count') or {}).get('n', {}).get('_total') == q0)
+    urllib.request.urlopen = fake_open
+    q = db.get_setting('sms:count'); q['n']['admin:Mirrabooka'] = backend.SMS_DAILY_PER_ACCOUNT; db.set_setting('sms:count', q)
+    r = cl.post('/api/send-sms', headers=H(mgr), json=body)
+    check('daily limit per account', r.status_code == 429, (r.status_code, r.get_json(), db.get_setting('sms:count')))
+    os.environ.pop('BREVO_API_KEY', None)
+    j = cl.post('/api/send-sms', headers=H(db.issue_token('super', None, staff_name='S2')), json=body).get_json()
+    check('no Brevo key: a clear answer', j.get('ok') is False and 'BREVO_API_KEY' in j.get('error', ''), j)
+    urllib.request.urlopen = real_open
 finally:
     shutil.rmtree(TMP, ignore_errors=True)
 
