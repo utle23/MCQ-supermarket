@@ -96,12 +96,15 @@ def gather_store(conn, store, date):
             it['_pp'] = pp_list   # resolved photo file paths, for inline rendering in the PDF
 
     issues = []
+    hidden = db.vio_hidden_keys()
     for r in conn.execute('SELECT module,data_json FROM records WHERE store_id=?', (store,)).fetchall():
         if r['module'] not in ISSUE_MODULES:
             continue
         try:
             rec = json.loads(r['data_json'])
         except Exception:
+            continue
+        if r['module'] == 'violation' and db.vio_is_hidden(rec.get('staffName'), hidden):
             continue
         if rec.get('status') in OPEN_STATES_DONE:
             continue

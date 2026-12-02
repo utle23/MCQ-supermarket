@@ -1864,6 +1864,46 @@ def deputy_cfg():
     token = os.environ.get('DEPUTY_TOKEN') or get_setting('deputy_token') or ''
     return host, token
 
+# ---------- people hidden from violations ----------
+# Someone on this list never appears in the Violation module (records, standings, exports,
+# the nightly digest) and the Deputy attendance monitor records nothing against them. Their
+# rows are kept in the database, only left out, so taking a name off the list shows them
+# again. A name matches however it is written: "Le Tan Khoi Nguyen" is also the
+# "TAN KHOI NGUYEN LE" staff row the attendance monitor uses.
+VIO_HIDDEN_DEFAULT = ['Le Tan Khoi Nguyen']
+
+
+def _name_key(name):
+    s = unicodedata.normalize('NFKD', str(name or ''))
+    s = ''.join(c for c in s if not unicodedata.combining(c)).replace('\u0111', 'd').replace('\u0110', 'd').lower()
+    return ' '.join(sorted(t for t in _re.split(r'[^a-z0-9]+', s) if t))
+
+
+def vio_hidden_names():
+    v = get_setting('vio_hidden')
+    return list(v) if isinstance(v, list) else list(VIO_HIDDEN_DEFAULT)
+
+
+def vio_hidden_keys():
+    return {k for k in (_name_key(n) for n in vio_hidden_names()) if k}
+
+
+def vio_is_hidden(name, keys=None):
+    k = _name_key(name)
+    return bool(k) and k in (keys if keys is not None else vio_hidden_keys())
+
+
+def set_vio_hidden(names):
+    out, seen = [], set()
+    for n in (names or [])[:50]:
+        n = ' '.join(str(n or '').split())[:80]
+        k = _name_key(n)
+        if k and k not in seen:
+            seen.add(k); out.append(n)
+    set_setting('vio_hidden', out)
+    return out
+
+
 def add_violation_record(store, rec):
     """Insert a violation into the records store (same shape the client's Violation module
     reads) — used by the automatic late-clock-in ladder."""
@@ -2620,8 +2660,12 @@ def load_state(store_id, subs_recent_days=None):
         if not row: return None
         state = json.loads(row['state_json'])
         mods = {}
+        hidden = vio_hidden_keys()
         for r in conn.execute('SELECT module,data_json FROM records WHERE store_id=?', (store_id,)).fetchall():
-            mods.setdefault(r['module'], []).append(json.loads(r['data_json']))
+            rec = json.loads(r['data_json'])
+            if r['module'] == 'violation' and hidden and isinstance(rec, dict) and vio_is_hidden(rec.get('staffName'), hidden):
+                continue                      # hidden from violations (still stored)
+            mods.setdefault(r['module'], []).append(rec)
         state['modules'] = mods
         state['staff'] = [json.loads(r['data_json']) for r in
                           conn.execute('SELECT data_json FROM staff WHERE store_id=?', (store_id,)).fetchall()]

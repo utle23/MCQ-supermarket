@@ -1,0 +1,118 @@
+"""Violations: people hidden from violations, and CC on the violation email.
+Throwaway sqlite DB; no email leaves the machine (Brevo is stubbed).
+Run:  python3 tests/violations_server.py                                        """
+import json, os, shutil, sys, tempfile
+
+TMP = tempfile.mkdtemp(prefix='mcqvio_')
+os.environ['DATA_DIR'] = TMP
+os.environ['UPLOADS_DIR'] = os.path.join(TMP, 'uploads')
+os.environ.pop('DATABASE_URL', None)
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, 'server')); sys.path.insert(0, ROOT)
+os.chdir(ROOT)
+
+import db, app as backend, daily_digest   # noqa: E402
+from flask import Flask                    # noqa: E402
+
+fails = []
+def check(n, c, e=None):
+    print(('  ok   ' if c else '  FAIL ') + n + (('  -> ' + repr(e)[:300]) if (not c and e is not None) else ''))
+    if not c: fails.append(n)
+
+def vio(rid, name, store='Mirrabooka'):
+    db.add_violation_record(store, {'id': rid, 'staffName': name, 'store': store, 'category': 'Late clock-in',
+                                    'severity': 'Minor', 'step': 'Verbal Discussion', 'status': 'Verbal Discussion',
+                                    'created': db.now()[:16], 'description': 'test'})
+
+def names_loaded(store='Mirrabooka'):
+    st = db.load_state(store) or {}
+    return sorted(r.get('staffName') for r in (st.get('modules') or {}).get('violation', []))
+
+try:
+    db.init_db()
+    fl = Flask(__name__); fl.register_blueprint(backend.api); cl = fl.test_client()
+    sup = db.issue_token('super', None, staff_name='Super (test)')
+    mgr = db.issue_token('admin', 'Mirrabooka', staff_name='Mgr (test)')
+    emp = db.issue_token('employee', 'Mirrabooka', staff_name='Emp (test)')
+    H = lambda t: {'Authorization': 'Bearer ' + t}
+
+    db.save_state('Mirrabooka', {'schemaVersion': 2, 'store': 'Mirrabooka'}, 'test')   # the store has a workspace
+    print('\n1. hidden by default, however the name is written')
+    vio('VIO-T1', 'TAN KHOI NGUYEN LE')            # the staff row the attendance monitor uses
+    vio('VIO-T2', 'Lê Tấn Khôi Nguyễn')
+    vio('VIO-T3', 'Test Person One')
+    vio('VIO-T4', 'Khoi Nguyen')                    # only part of the name: NOT hidden
+    check('only the other people are loaded', names_loaded() == ['Khoi Nguyen', 'Test Person One'], names_loaded())
+    c = db.connect(); n = c.execute("SELECT COUNT(*) AS n FROM records WHERE module='violation'").fetchone()['n']; c.close()
+    check('nothing deleted: all four still stored', n == 4, n)
+    r = cl.get('/api/state/Mirrabooka', headers=H(mgr)).get_json()
+    check('what a manager\'s app loads leaves them out',
+          sorted(x['staffName'] for x in r['state']['modules']['violation']) == ['Khoi Nguyen', 'Test Person One'])
+    sums = daily_digest.gather_store(db.connect(), 'Mirrabooka', db.today_str())
+    check('the nightly report leaves them out', sorted(i['id'] for i in sums['issues'] if i['module'] == 'violation') == ['VIO-T3', 'VIO-T4'],
+          [i['id'] for i in sums['issues']])
+
+    print('\n2. the attendance monitor records nothing against a hidden person')
+    m = {'store': 'Mirrabooka', 'id': 'E9999', 'name': 'TAN KHOI NGUYEN LE', 'email': 'nobody@mcq-test.invalid'}
+    sent = []
+    real_send = backend._brevo_send
+    backend._brevo_send = lambda *a, **k: (sent.append((a, k)) or (True, 'stub'))
+    c = db.connect(); before_msgs = c.execute('SELECT COUNT(*) AS n FROM messages').fetchone()['n']; c.close()
+    out = backend._deputy_late_effects(m, {'actual_start': None, 'scheduled_start': None}, {'late_min': 25, 'warning': 'Verbal Discussion', 'warning_number': 1})
+    out2 = backend._deputy_late_clockout(m, {'over_min': 30})
+    c = db.connect()
+    n_vio = c.execute("SELECT COUNT(*) AS n FROM records WHERE module='violation'").fetchone()['n']
+    n_msg = c.execute('SELECT COUNT(*) AS n FROM messages').fetchone()['n']; c.close()
+    check('no violation, no late clock-out entry', out is None and out2 is None and n_vio == 4, (out, out2, n_vio))
+    check('no inbox notice and no email', n_msg == before_msgs and not sent, (n_msg, before_msgs, sent))
+    m2 = dict(m, id='E9998', name='Test Person Two')
+    backend._deputy_late_effects(m2, {'actual_start': None, 'scheduled_start': None}, {'late_min': 25, 'warning': 'Verbal Discussion', 'warning_number': 1})
+    check('everyone else still gets the full late pipeline', 'Test Person Two' in names_loaded() and len(sent) == 1)
+    backend._brevo_send = real_send
+
+    print('\n3. Super manages the list')
+    r = cl.get('/api/violations/hidden', headers=H(mgr)).get_json()
+    check('managers can read it (to warn before recording)', r['ok'] and r['names'] == ['Le Tan Khoi Nguyen'] and not r['canEdit'], r)
+    check('employees cannot', cl.get('/api/violations/hidden', headers=H(emp)).status_code == 403)
+    check('managers cannot change it', cl.post('/api/violations/hidden', headers=H(mgr), json={'names': []}).status_code == 403)
+    r = cl.post('/api/violations/hidden', headers=H(sup), json={'names': ['Le Tan Khoi Nguyen', 'TAN KHOI NGUYEN LE', 'Test Person One', '  ']}).get_json()
+    check('saved, same person once', r['names'] == ['Le Tan Khoi Nguyen', 'Test Person One'], r)
+    check('Test Person One now hidden too', names_loaded() == ['Khoi Nguyen', 'Test Person Two'], names_loaded())
+    cl.post('/api/violations/hidden', headers=H(sup), json={'names': []})
+    check('emptying the list shows everyone again (old records come back)',
+          names_loaded() == ['Khoi Nguyen', 'Lê Tấn Khôi Nguyễn', 'TAN KHOI NGUYEN LE', 'Test Person One', 'Test Person Two'], names_loaded())
+    check('bad input refused', cl.post('/api/violations/hidden', headers=H(sup), json={'names': 'x'}).status_code == 400)
+
+    print('\n4. CC on the violation email')
+    import urllib.request
+    captured = []
+    class _Resp:
+        status = 201
+        def __enter__(s): return s
+        def __exit__(s, *a): return False
+        def read(s): return b'{}'
+    real_open = urllib.request.urlopen
+    urllib.request.urlopen = lambda req, **k: (captured.append(json.loads(req.data.decode())) or _Resp())
+    os.environ['BREVO_API_KEY'] = 'test-not-a-key'
+    r = cl.post('/api/send-email', headers=H(mgr), json={
+        'to': [{'email': 'staff@mcq-test.invalid', 'name': 'Staff'}], 'subject': 'Violation notice', 'html': '<p>x</p>',
+        'cc': [{'email': 'manager@mcq-test.invalid', 'name': 'Manager'}, 'office@mcq-test.invalid',
+               {'email': 'not-an-email'}, {'email': 'MANAGER@mcq-test.invalid'}, {'email': 'staff@mcq-test.invalid'}]}).get_json()
+    pay = captured[-1] if captured else {}
+    check('sent, with the CC count', r.get('ok') and r.get('cc') == 2, r)
+    check('CC holds the two good addresses once each',
+          [c_['email'] for c_ in pay.get('cc', [])] == ['manager@mcq-test.invalid', 'office@mcq-test.invalid'], pay.get('cc'))
+    check('To is unchanged', [t['email'] for t in pay.get('to', [])] == ['staff@mcq-test.invalid'])
+    cl.post('/api/send-email', headers=H(mgr), json={'to': [{'email': 'staff@mcq-test.invalid'}], 'subject': 's', 'html': 'h'})
+    check('no CC field at all when none is given', 'cc' not in captured[-1])
+    many = [{'email': 'p%d@mcq-test.invalid' % i} for i in range(40)]
+    cl.post('/api/send-email', headers=H(mgr), json={'to': [{'email': 'staff@mcq-test.invalid'}], 'subject': 's', 'html': 'h', 'cc': many})
+    check('CC is capped at 20', len(captured[-1].get('cc', [])) == 20)
+    check('signed out cannot send', cl.post('/api/send-email', json={'to': [{'email': 'a@mcq-test.invalid'}]}).status_code == 401)
+    urllib.request.urlopen = real_open
+    os.environ.pop('BREVO_API_KEY', None)
+finally:
+    shutil.rmtree(TMP, ignore_errors=True)
+
+print('\n%s' % ('ALL PASS' if not fails else ('%d FAILED: %s' % (len(fails), fails))))
+sys.exit(1 if fails else 0)

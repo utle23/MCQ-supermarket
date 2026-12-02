@@ -5069,18 +5069,20 @@ window.mcqEmail={
       if(window.State&&State.route==='email' && typeof renderEmail==='function' && document.getElementById('email-log-body')) renderEmailLog();
     }catch(e){}
   },
-  _brevo(to,subject,body,cfg){
+  _brevo(to,subject,body,cfg,opts){
     cfg=cfg||this.cfg(); const self=this;
+    const cc=((opts&&opts.cc)||[]).filter(r=>r&&r.email).map(r=>({email:r.email,name:r.name||r.email}));
     if(window.MCQ_EMAIL_RELAY){   // preferred: server holds the key (nothing secret in the browser/repo)
       fetch(window.MCQ_EMAIL_RELAY,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+((window.localStorage&&localStorage.getItem('mcq_token'))||'')},
-        body:JSON.stringify({to:to.map(r=>({email:r.email,name:r.name})),subject,html:this._html(subject,body),fromEmail:cfg.fromEmail,fromName:cfg.fromName})})
-        .then(r=>r.json().catch(()=>({}))).then(d=>{ const ok=!!(d&&d.ok); self.log(to,subject,ok,ok?'':((d&&d.error)||'set BREVO_API_KEY on the server')); toast(ok?`📧 Sent to ${to.length} (Brevo)`:('📧 Not sent: '+((d&&d.error)||'set BREVO_API_KEY on the server'))); })
+        body:JSON.stringify({to:to.map(r=>({email:r.email,name:r.name})),cc,subject,html:this._html(subject,body),fromEmail:cfg.fromEmail,fromName:cfg.fromName})})
+        .then(r=>r.json().catch(()=>({}))).then(d=>{ const ok=!!(d&&d.ok); self.log(to.concat(cc),subject,ok,ok?'':((d&&d.error)||'set BREVO_API_KEY on the server'));
+          toast(ok?(`📧 Sent to ${to.length}`+((d&&d.cc)?` · CC ${d.cc}`:'')+' (Brevo)'):('📧 Not sent: '+((d&&d.error)||'set BREVO_API_KEY on the server'))); })
         .catch(()=>{ self.log(to,subject,false,'email server unreachable'); toast('📧 Email server unreachable'); });
       return;
     }
     if(!(cfg.apiKey&&cfg.fromEmail)){ this.log(to,subject,false,'Brevo not configured'); toast('📧 Brevo not configured'); return; }
     fetch('https://api.brevo.com/v3/smtp/email',{method:'POST',headers:{'accept':'application/json','content-type':'application/json','api-key':cfg.apiKey},
-      body:JSON.stringify({sender:{name:cfg.fromName||'MCQ Supermarket',email:cfg.fromEmail},to:to.map(r=>({email:r.email,name:r.name})),subject,htmlContent:this._html(subject,body)})})
+      body:JSON.stringify(Object.assign({sender:{name:cfg.fromName||'MCQ Supermarket',email:cfg.fromEmail},to:to.map(r=>({email:r.email,name:r.name})),subject,htmlContent:this._html(subject,body)},cc.length?{cc}:{}))})
       .then(r=>{ self.log(to,subject,r.ok,r.ok?'':('Brevo error '+r.status)); if(r.ok) toast(`📧 Sent to ${to.length} via Brevo`); else toast('📧 Brevo error '+r.status+' — check API key / sender'); })
       .catch(()=>{ self.log(to,subject,false,'CORS blocked'); toast('📧 Browser blocked Brevo (CORS) — deploy on the server to send silently'); }); },
   sendPdf(to,subject,body,base64,filename){ const self=this, cfg=this.cfg();

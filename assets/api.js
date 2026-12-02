@@ -106,6 +106,9 @@
       } return n; }).catch(function(){ return window.__inboxUnread; }); };
   // ---- AI Assistant (parse only; execution stays on the normal store-scoped endpoints) ----
   window.mcqAiCommand=function(text,roster,stores,rules){ return _authFetch('/api/ai-command',{method:'POST',body:JSON.stringify({text:text,roster:roster||[],stores:stores||[],rules:rules||[]})}); };
+  // people left out of the Violation module (Super edits the list)
+  window.mcqVioHidden=function(){ return _authFetch('/api/violations/hidden'); };
+  window.mcqVioHiddenSave=function(names){ return _authFetch('/api/violations/hidden',{method:'POST',body:JSON.stringify({names:names||[]})}); };
   // bin days + bin task list: their own single writer (an autosave can no longer roll them back)
   window.mcqBinConfigSave=function(store,cfg){ return _authFetch('/api/bin-config/'+encodeURIComponent(store),{method:'POST',body:JSON.stringify(cfg||{})}); };
   // ---- RESTAURANT STATEMENTS: delivery-note photos -> monthly statement ----

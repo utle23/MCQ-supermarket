@@ -2370,3 +2370,13 @@ html,body{max-width:100%}
   .mcq-tile-ic{width:50px;height:50px;font-size:20px}
   .mcq-tile-name{font-size:16.5px}
 }
+/* violation email CC: chips + free typing */
+.vio-cc{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-height:44px;padding:6px 8px;border:1px solid var(--line);border-radius:10px;background:var(--card,#fff);cursor:text}
+.vio-cc:focus-within{border-color:#c62828;box-shadow:0 0 0 3px rgba(198,40,40,.12)}
+.vio-cc #vio-cc-chips{display:contents}
+.vio-cc input{flex:1;min-width:180px;border:0!important;outline:0;background:transparent;padding:6px 4px!important;font:inherit;font-size:14px;box-shadow:none!important}
+.vio-cc-chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:4px 6px 4px 10px;border-radius:999px;background:#fdeaea;color:#8e1c1c;font-size:13px;font-weight:600}
+.vio-cc-chip button{border:0;background:rgba(142,28,28,.12);color:inherit;width:20px;height:20px;border-radius:50%;cursor:pointer;font-size:11px;line-height:20px;padding:0}
+.vio-cc-hint{font-size:12px;color:var(--muted);margin-top:5px}
+.vio-hid-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;margin-bottom:8px}
+.vio-hid-add{display:flex;gap:8px;margin-top:14px}.vio-hid-add .staff-pick{flex:1}

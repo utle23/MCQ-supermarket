@@ -14,9 +14,45 @@ const STEP_COLOR={'Verbal Discussion':'#FBC02D','Written Warning':'#FB8C00','Fin
 // records & stats stay with the Manager (own store) and Super (all stores).
 // Staff see their own record in My Violations.
 function vioReportOnly(){ return !!(State.account && State.account.role==='staff'); }
+/* People hidden from violations (Super's list, kept on the server). The server already leaves
+   their records out of everything it sends; here we stop a new one being recorded and emailed.
+   Until the list arrives the server's default applies. Names match however they are written. */
+const VIO_HIDDEN_FALLBACK=['Le Tan Khoi Nguyen'];
+function vioNameKey(n){ return String(n||'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/[\u0111\u0110]/g,'d')
+  .toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).sort().join(' '); }
+function vioHiddenNames(){ return (State._vioHidden&&Array.isArray(State._vioHidden.names))?State._vioHidden.names:VIO_HIDDEN_FALLBACK; }
+function vioIsHiddenName(n){ const k=vioNameKey(n); return !!k && vioHiddenNames().some(x=>vioNameKey(x)===k); }
+function vioHiddenLoad(force){
+  if(typeof mcqVioHidden!=='function' || (State._vioHidden && !force)) return Promise.resolve();
+  State._vioHidden=State._vioHidden||{names:null,canEdit:false};
+  return mcqVioHidden().then(r=>{ if(r&&r.ok){ State._vioHidden={names:r.names||[],canEdit:!!r.canEdit};
+    if(State.route&&State.route.mod==='violation'&&!document.getElementById('mcq-modal')) renderViolation(); } }).catch(()=>{});
+}
+function vioHiddenOpen(){
+  const names=vioHiddenNames();
+  mcqModal('Hidden from violations', `
+    <p style="margin:0 0 12px;color:var(--muted);font-size:13.5px">People on this list never appear in Violations — records, standings, exports or the nightly report — and the attendance monitor records nothing against them. Their old records are kept: take a name off the list and they show again.</p>
+    <div id="vio-hid-list">${names.length?names.map(n=>`<div class="vio-hid-row"><b>${esc(n)}</b><button class="btn sm" onclick="vioHiddenSet(${esc(JSON.stringify(n))},false)">Show again</button></div>`).join(''):'<div class="muted">Nobody is hidden.</div>'}</div>
+    <div class="vio-hid-add">${staffPick('vio-hid-in','','','Staff name…')}<button class="btn primary" onclick="vioHiddenSet(document.getElementById('vio-hid-in').value,true)">Hide</button></div>`);
+}
+function vioHiddenSet(name,hide){
+  name=String(name||'').trim(); if(!name) return;
+  const k=vioNameKey(name); let names=vioHiddenNames().slice();
+  if(hide){ if(names.some(x=>vioNameKey(x)===k)){ toast(name+' is already hidden'); return; } names.push(name); }
+  else names=names.filter(x=>vioNameKey(x)!==k);
+  mcqVioHiddenSave(names).then(r=>{
+    if(!r||r.ok===false){ toast('Could not save'); return; }
+    State._vioHidden={names:r.names||[],canEdit:true};
+    toast(hide?('🙈 '+name+' hidden from violations'):('👁 '+name+' shown in violations again'));
+    vioHiddenOpen();
+    try{ if(window.MCQDB&&MCQDB.loadForAccount) MCQDB.loadForAccount(State.account).then(()=>{ if(State.route&&State.route.mod==='violation'&&!document.getElementById('mcq-modal')) renderViolation(); }); }catch(e){}
+  });
+}
+window.vioHiddenOpen=vioHiddenOpen; window.vioHiddenSet=vioHiddenSet; window.vioIsHiddenName=vioIsHiddenName;
 function renderViolation(){
   if(!State.vio) State.vio={rule:'',sev:'Minor',step:'Verbal Discussion',tab:'stats'};
   setAccent('#c62828');
+  vioHiddenLoad();
   if(vioReportOnly()){ State.vio.tab='new'; return vioNew(); }
   const tab=State.vio.tab||'stats';
   if(tab==='new') return vioNew();
@@ -27,7 +63,8 @@ function vioSeg(a){ if(vioReportOnly()) return `<div class="seg seg-light"><butt
   return `<div class="seg seg-light"><button class="seg-btn ${a==='stats'?'active':''}" onclick="vioTab('stats')">📊 Stats</button><button class="seg-btn ${a==='records'?'active':''}" onclick="vioTab('records')">📋 Records</button><button class="seg-btn ${a==='new'?'active':''}" onclick="vioTab('new')">➕ New Case</button></div>`; }
 function vioTab(t){ State.vio.tab=t; renderViolation(); }
 function vioDrill(cat){ State.vio.drillCat = State.vio.drillCat===cat?null:cat; vioStats(); }
-function vioHead(a){ return `<div class="page-head"><div class="ph-ic" style="background:#fdeaea">⚠️</div><div><h2>Violation Rules</h2><p>Log staff rule breaches and manage the Verbal → Written → Final escalation.</p></div><div class="ph-actions">${vioSeg(a)}</div></div>`; }
+function vioHead(a){ const hid=(isSuper()&&State._vioHidden&&Array.isArray(State._vioHidden.names))?State._vioHidden.names.length:null;
+  return `<div class="page-head"><div class="ph-ic" style="background:#fdeaea">⚠️</div><div><h2>Violation Rules</h2><p>Log staff rule breaches and manage the Verbal → Written → Final escalation.</p></div><div class="ph-actions">${hid!=null?`<button class="btn sm" onclick="vioHiddenOpen()" title="People left out of violations">🙈 Hidden (${hid})</button>`:''}${vioSeg(a)}</div></div>`; }
 
 function vioStats(){
   setCrumb('⚠️','Violation Rules','Stats & escalation');
@@ -154,12 +191,65 @@ function vioNew(){
           <div class="field full"><label>Rule</label><input id="vio-rule" placeholder="Pick a rule card →" value="${esc(State.vio.ruleTitle||'')}" readonly></div>
           <div class="field full"><label>Description <span class="req">*</span></label><textarea id="vio-desc" placeholder="Describe the exact violation…"></textarea></div>
           <div class="field full"><label>Suggested / taken action</label><textarea id="vio-action" placeholder="Action, reminder, retraining…"></textarea></div>
+          <div class="field full"><label>CC the email to <span class="muted" style="font-weight:500">(optional — as many as you like)</span></label>
+            <div class="vio-cc" onclick="if(event.target===this)document.getElementById('vio-cc-in').focus()">
+              <span id="vio-cc-chips">${vioCcChips()}</span>
+              <input id="vio-cc-in" list="vio-cc-dl" autocomplete="off" inputmode="email" placeholder="Name or email, then Enter"
+                     onkeydown="vioCcKey(event)" oninput="vioCcInput(this)" onblur="vioCcAdd(this.value,true)">
+              <datalist id="vio-cc-dl">${vioCcOptions()}</datalist>
+            </div>
+            <div class="vio-cc-hint">Each person here gets a copy of the email sent to the staff member.</div></div>
         </div>
         <button class="btn block lg" style="margin-top:14px;background:linear-gradient(135deg,#e53935,#c62828);color:#fff;border:0" onclick="vioSubmit()"><i class="fas fa-save"></i>&nbsp; Submit Violation</button>
       </div></div>
       <div><div class="section-title" style="margin-top:0">Rule catalog</div><div class="vrule-grid">${ruleCards}</div></div>
     </div>`;
 }
+/* ---- CC on the violation email: pick people or type any address, as many as needed ---- */
+const VIO_CC_RECENT='mcq_vio_cc_recent';
+function vioEmailOk(e){ return /^[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;]+$/.test(String(e||'').trim()); }
+function vioCcPeople(){
+  const out=[], seen={};
+  const add=(email,name,where)=>{ email=String(email||'').trim(); const k=email.toLowerCase(); if(!vioEmailOk(email)||seen[k]) return; seen[k]=1; out.push({email,name:name||'',where:where||''}); };
+  try{ JSON.parse(localStorage.getItem(VIO_CC_RECENT)||'[]').forEach(r=>add(r.email,r.name,'recent')); }catch(e){}
+  (DB.emailRecipients||[]).forEach(r=>add(r.email,r.name,'office'));
+  (((DB.notifyAll||{}).recipients)||[]).forEach(r=>add(r.email,r.name,'head office'));
+  (DB.staff||[]).filter(x=>!x.archived&&x.active!==0&&(isSuper()||x.store===State.branch)).forEach(x=>add(x.email,x.name,x.store));
+  return out;
+}
+function vioCcOptions(){ return vioCcPeople().map(p=>`<option value="${esc(p.email)}">${esc(p.name?(p.name+(p.where?' · '+p.where:'')):p.where)}</option>`).join(''); }
+function vioCcChips(){ return ((State.vio&&State.vio.cc)||[]).map((r,i)=>`<span class="vio-cc-chip" title="${esc(r.email)}">${esc(r.name&&r.name!==r.email?r.name:r.email)}<button type="button" onclick="vioCcRemove(${i})" aria-label="Remove ${esc(r.email)}">✕</button></span>`).join(''); }
+function vioCcPaint(){ const el=document.getElementById('vio-cc-chips'); if(el) el.innerHTML=vioCcChips(); }
+function vioCcAdd(text,quiet){
+  State.vio=State.vio||{}; State.vio.cc=State.vio.cc||[];
+  const parts=String(text||'').split(/[,;\s]+/).map(x=>x.trim()).filter(Boolean); if(!parts.length) return;
+  const people=vioCcPeople(), bad=[];
+  parts.forEach(t=>{
+    let p=vioEmailOk(t)?(people.find(x=>x.email.toLowerCase()===t.toLowerCase())||{email:t,name:''})
+                      :people.find(x=>x.name&&x.name.toLowerCase()===t.toLowerCase());
+    if(!p){ bad.push(t); return; }
+    if(!State.vio.cc.some(r=>r.email.toLowerCase()===p.email.toLowerCase())) State.vio.cc.push({email:p.email,name:p.name||p.email});
+  });
+  const inp=document.getElementById('vio-cc-in');
+  if(inp) inp.value=bad.length?bad.join(' '):'';
+  vioCcPaint();
+  if(bad.length && !quiet) toast('Not an email address: '+bad.join(', '));
+}
+function vioCcInput(inp){   // picked from the suggestions → add straight away
+  const v=String(inp.value||'').trim(); if(v && vioCcPeople().some(p=>p.email.toLowerCase()===v.toLowerCase())) vioCcAdd(v);
+}
+function vioCcKey(e){
+  const inp=e.target;
+  if(['Enter',',',';'].includes(e.key) || (e.key==='Tab'&&inp.value.trim())){ e.preventDefault(); vioCcAdd(inp.value); return; }
+  if(e.key==='Backspace' && !inp.value && State.vio&&(State.vio.cc||[]).length){ State.vio.cc.pop(); vioCcPaint(); }
+}
+function vioCcRemove(i){ if(State.vio&&State.vio.cc){ State.vio.cc.splice(i,1); vioCcPaint(); } }
+function vioCcRemember(list){
+  try{ const old=JSON.parse(localStorage.getItem(VIO_CC_RECENT)||'[]');
+    const merged=list.concat(old).filter((r,i,a)=>a.findIndex(x=>x.email.toLowerCase()===r.email.toLowerCase())===i).slice(0,10);
+    localStorage.setItem(VIO_CC_RECENT, JSON.stringify(merged)); }catch(e){}
+}
+window.vioCcAdd=vioCcAdd; window.vioCcInput=vioCcInput; window.vioCcKey=vioCcKey; window.vioCcRemove=vioCcRemove;
 function vioPick(code){ const r=DB.violationRules.find(x=>x.code===code); if(!r) return; State.vio.rule=code; State.vio.ruleTitle=r.title; State.vio.sev=r.severity;
   document.querySelectorAll('.vrule').forEach(c=>c.classList.remove('active')); event.currentTarget.classList.add('active');
   const ri=$('#vio-rule'); if(ri) ri.value=r.title; const sv=$('#vio-sev2'); if(sv) sv.value=r.severity; const ac=$('#vio-action'); if(ac&&!ac.value) ac.value=r.action; }
@@ -171,6 +261,7 @@ function mcqCreateViolation(o){
   const severity=o.severity||'Minor', step=o.step||'Verbal Discussion';
   const desc=(o.description||'').trim(), action=o.action||'', followUp=o.followUp||'';
   if(!staff||!desc) return null;
+  if(vioIsHiddenName(staff)){ if(!o.quiet) toast(staff+' is hidden from violations — nothing was recorded'); return null; }
   // deterministic-id callers (e.g. the uniform check) pass o.id → if a record with that id
   // already exists, do NOTHING (no duplicate record, no second email) — makes a re-submit or a
   // second device idempotent.
@@ -187,7 +278,9 @@ function mcqCreateViolation(o){
     const body=`Dear ${staff},\n\nA violation has been recorded against you:\n\n• Store: ${store}\n• Rule: ${ruleTitle}\n• Severity: ${severity}\n• Warning step: ${step}\n• Date: ${rec.created}\n\nDescription:\n${desc}\n${action?('\nAction taken: '+action):''}${followUp?('\nFollow-up date: '+followUp):''}\n\nPlease speak with your manager — if they accept your reason they will remove the violation. This is a formal record.\n\n— MCQ Management`;
     const subject=`MCQ ${store} · Violation notice — ${ruleTitle} (${step})`;
     const sm=(typeof staffByName==='function')&&staffByName(staff);
-    if(sm&&sm.email&&window.mcqEmail){ mcqEmail._brevo([{email:sm.email,name:sm.name}],subject,body,mcqEmail.cfg()); toast('📧 Violation emailed to '+sm.name); }
+    const cc=(o.cc||[]).filter(r=>r&&vioEmailOk(r.email));
+    if(sm&&sm.email&&window.mcqEmail){ mcqEmail._brevo([{email:sm.email,name:sm.name}],subject,body,mcqEmail.cfg(),{cc}); toast('📧 Violation emailed to '+sm.name+(cc.length?(' · CC '+cc.length):'')); }
+    else if(cc.length&&window.mcqEmail){ mcqEmail._brevo(cc,subject,body,mcqEmail.cfg()); toast('📧 '+staff+' has no email on file — the notice went to the CC list'); }
     if(window.mcqEmail&&mcqEmail.notify) mcqEmail.notify('violation',subject,body,{});
   }catch(e){}
   // → the employee's own inbox (violation notice) + Superadmin inbox (all stores)
@@ -210,7 +303,7 @@ function mcqCreateUniformViolation(o){
   if((DB.modules.violation.records||[]).some(r=>r.id===id)) return null;   // already logged today
   const cur=(typeof vioStanding==='function')?vioStanding(staff,isSuper()?store:null):{count:0};
   const nextStep=(window.VIO_STEPS&&window.vioStepIdxForCount)?VIO_STEPS[vioStepIdxForCount((cur.count||0)+1)]:'Verbal Discussion';
-  return mcqCreateViolation({ id, staff, store, photo:o.photo||null,
+  return mcqCreateViolation({ id, staff, store, photo:o.photo||null, quiet:true,
     ruleTitle:'Uniform & name badge', severity:'Minor', step:nextStep,
     description:'Not in proper uniform / name badge — flagged on the '+(o.session||'')+' checklist'+(o.taskLabel?(' · '+o.taskLabel):'')+'. Automatic reminder sent.' });
 }
@@ -220,9 +313,13 @@ function vioSubmit(){
   if(!staff||staff.startsWith('—')||!State.vio.ruleTitle||!desc){ toast('Pick a rule, staff and description'); return; }
   const step=$('#vio-step').value;
   const store=storeForWrite($('#vio-store')?.value);
+  const pending=($('#vio-cc-in')&&$('#vio-cc-in').value||'').trim();
+  if(pending){ vioCcAdd(pending); if(($('#vio-cc-in').value||'').trim()) return; }   // a typed address that is not valid: fix it first
+  const cc=((State.vio&&State.vio.cc)||[]).slice();
   const rec=mcqCreateViolation({staff,store,ruleTitle:State.vio.ruleTitle,severity:$('#vio-sev2').value,step,
-    description:desc,action:$('#vio-action').value,followUp:$('#vio-follow').value});
+    description:desc,action:$('#vio-action').value,followUp:$('#vio-follow').value,cc});
   if(!rec) return;
+  if(cc.length) vioCcRemember(cc);
   State.vio={rule:'',sev:'Minor',step:'Verbal Discussion',tab:'records'}; toast(`✓ Violation logged · ${step}`); buildSidebar(); renderViolation();
 }
 /* Auto-suggest the step from the staff's ACTIVE violation COUNT (count-based ladder):
@@ -865,3 +962,4 @@ function structAddMember(i,tier,name){ name=(name||'').trim(); if(!name||!DB.str
   const arr=DB.structure[i][tier]=DB.structure[i][tier]||[]; if(!arr.includes(name)) arr.push(name);
   structPersist(); renderStructure(); }
 window.structAddMember=structAddMember;
+try{ if(window.State&&State.account&&['admin','super','staff'].includes(State.account.role)) vioHiddenLoad(); }catch(e){}

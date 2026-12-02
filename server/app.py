@@ -241,6 +241,8 @@ def _deputy_late_effects(m, ev, res, dept_name='', loc_name=''):
     a violation record in that store's Violation module (Khoi's 6-month ladder step),
     an inbox notice to the employee + a copy to the store's managers/super, and a
     branded email to the employee's gmail. `m` = matched MCQ staff {store,id,name,email}."""
+    if db.vio_is_hidden(m.get('name')):
+        return None                           # hidden from violations: no record, notice or email
     step = res.get('warning') or 'Verbal Discussion'
     nth = res.get('warning_number') or 1
     late = res.get('late_min') or 0
@@ -294,6 +296,8 @@ def _deputy_late_clockout(m, ev, dept_name='', loc_name='', created=None):
     Deliberately SILENT: no employee notification, no email, and it never counts as a strike
     (Khoi's rule — clocking out late is not a violation, just tracked). `created` overrides the
     timestamp (used by the backfill so a historical entry is dated when it actually happened)."""
+    if db.vio_is_hidden(m.get('name')):
+        return None
     over = ev.get('over_min') or 0
     out_hm = _fmt_hm(ev.get('actual_end')) if ev.get('actual_end') else ''
     end_hm = _fmt_hm(ev.get('scheduled_end')) if ev.get('scheduled_end') else ''
@@ -1710,6 +1714,30 @@ def _apply_temp_op(doc, op):
     return False, 'unknown operation'
 
 
+@api.route('/api/violations/hidden', methods=['GET'])
+def vio_hidden_get():
+    """Names left out of the Violation module. Managers need it to warn before recording."""
+    au = require_auth()
+    if au.get('role') not in ('admin', 'super', 'staff'): abort(403)
+    return jsonify(ok=True, names=db.vio_hidden_names(), canEdit=(au.get('role') == 'super'))
+
+
+@api.route('/api/violations/hidden', methods=['POST'])
+def vio_hidden_set():
+    au = require_auth(); require_write(au)
+    if au.get('role') != 'super': abort(403)
+    d = request.get_json(force=True, silent=True) or {}
+    if not isinstance(d.get('names'), list): return jsonify(ok=False, error='names must be a list'), 400
+    before = db.vio_hidden_names()
+    names = db.set_vio_hidden(d['names'])
+    try: db.write_audit(who(au), 'ALL', 'update', 'vio-hidden', 'violations', {'names': before}, {'names': names})
+    except Exception: pass
+    for st in db.STORES:                       # every device reloads, so the change shows at once
+        try: db.emit_event('state', st)
+        except Exception: pass
+    return jsonify(ok=True, names=names)
+
+
 @api.route('/api/bin-config/<store_id>', methods=['POST'])
 def bin_config_save(store_id):
     """A store's bin collection days and bin task list (Bin Checklist -> Edit). The only
@@ -1927,8 +1955,25 @@ def post_notify_config():
     return jsonify(ok=True, config={'recipients': recips})
 
 # ---------- email relay (Brevo) — API key stays on the SERVER, never in the frontend / repo ----------
-def _brevo_send(recipients, subject, html, attachment=None, from_email=None, from_name=None):
-    """Send an email via Brevo. `recipients` = [{email,name}]. Returns (ok, detail)."""
+_EMAIL_RE = re.compile(r'^[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;]+$')
+
+
+def _clean_cc(cc, to):
+    """CC list from the browser: valid addresses only, none twice, none already in To."""
+    seen = {str(r.get('email') or '').strip().lower() for r in (to or [])}
+    out = []
+    for r in (cc or [])[:20]:
+        if isinstance(r, str): r = {'email': r}
+        if not isinstance(r, dict): continue
+        e = str(r.get('email') or '').strip()
+        if not _EMAIL_RE.match(e) or e.lower() in seen: continue
+        seen.add(e.lower())
+        out.append({'email': e, 'name': str(r.get('name') or '').strip()[:80] or e})
+    return out
+
+
+def _brevo_send(recipients, subject, html, attachment=None, from_email=None, from_name=None, cc=None):
+    """Send an email via Brevo. `recipients` = [{email,name}], `cc` likewise. Returns (ok, detail)."""
     key = os.environ.get('BREVO_API_KEY', '')
     to = [r for r in (recipients or []) if r.get('email')]
     if not to: return False, 'no recipients'
@@ -1938,6 +1983,8 @@ def _brevo_send(recipients, subject, html, attachment=None, from_email=None, fro
     payload = {'sender': sender,
                'to': [{'email': r['email'], 'name': r.get('name') or r['email']} for r in to],
                'subject': subject or 'MCQ Supermarket', 'htmlContent': html or ''}
+    cc = _clean_cc(cc, to)
+    if cc: payload['cc'] = cc
     if isinstance(attachment, list) and attachment:
         payload['attachment'] = [{'content': a.get('content'), 'name': a.get('name') or 'attachment.pdf'}
                                  for a in attachment if a.get('content')]
@@ -2010,9 +2057,10 @@ def send_email():
     if not os.environ.get('BREVO_API_KEY', ''):
         return jsonify(ok=False, fallback=True, error='BREVO_API_KEY not set on the server'), 200
     html = d.get('html') or ('<pre style="font-family:Arial">' + (d.get('text') or '') + '</pre>')
+    cc = _clean_cc(d.get('cc'), to)
     ok, detail = _brevo_send(to, d.get('subject'), html, attachment=d.get('attachment'),
-                             from_email=d.get('fromEmail'), from_name=d.get('fromName'))
-    if ok: return jsonify(ok=True, sent=len(to))
+                             from_email=d.get('fromEmail'), from_name=d.get('fromName'), cc=cc)
+    if ok: return jsonify(ok=True, sent=len(to), cc=len(cc))
     return jsonify(ok=False, error=detail), 200
 
 # ---------- forgot password: email a one-time code, then reset ----------
